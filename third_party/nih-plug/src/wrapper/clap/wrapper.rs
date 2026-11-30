@@ -1825,6 +1825,10 @@ impl<P: ClapPlugin> Wrapper<P> {
         // Reinitialize the plugin after loading state so it can respond to the new parameter values
         let task_posted = self.schedule_gui(Task::ParameterValuesChanged);
         nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
+        // The host still shows the values from before the load until it is told to read them
+        // again (CLAP `params.rescan`), so a reopened project shows the knobs it was saved with.
+        let task_posted = self.schedule_gui(Task::RescanParamValues);
+        nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
 
         // TODO: Right now there's no way to know if loading the state changed the GUI's size. We
         //       could keep track of the last known size and compare the GUI's current size against
