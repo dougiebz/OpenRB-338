@@ -1,6 +1,8 @@
-//! The plugin library exports a VST3 entry with the plugin's identity (task-197), plays a note
-//! at frame 0 of the first playing block (task-226) and has continuous 0..127 parameters
-//! (task-275), loaded through the VST3 C API.
+//! task-197 AC #1 and #2: the plugin library exports a CLAP and a VST3 entry with the plugin's
+//! identity, and a host that loads it through the CLAP API, restores a state with a song and
+//! pattern mode, activates it at 44.1 kHz and processes with the host playing, gets the pattern
+//! playback: the
+//! same samples as the process side run directly.
 //!
 //! The test builds the library (`cargo build -p orb-plugin --lib`, the cdylib the bundles hold;
 //! `cargo xtask bundle orb-plugin` lays out the bundles from the same file) and loads it with the
@@ -9,13 +11,32 @@
 
 mod common;
 
-use std::ffi::{c_char, c_void};
+use std::collections::BTreeMap;
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::PathBuf;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
 
-use common::activate;
-use nice_plug::prelude::Vst3Plugin;
+use clap_sys::audio_buffer::clap_audio_buffer;
+use clap_sys::entry::clap_plugin_entry;
+use clap_sys::events::{
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_TRANSPORT,
+    CLAP_TRANSPORT_HAS_TEMPO, CLAP_TRANSPORT_IS_PLAYING, clap_event_header, clap_event_note,
+    clap_event_param_value, clap_event_transport, clap_input_events, clap_output_events,
+};
+use clap_sys::ext::audio_ports::{
+    CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports,
+};
+use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_plugin_latency};
+use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
+use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
+use clap_sys::host::clap_host;
+use clap_sys::plugin::clap_plugin;
+use clap_sys::process::{CLAP_PROCESS_ERROR, clap_process};
+use clap_sys::stream::{clap_istream, clap_ostream};
+use clap_sys::version::CLAP_VERSION;
+use common::{activate, host, with_song};
+use nice_plug::prelude::{Params, Vst3Plugin};
 use orb_plugin::{OrbPlugin, params};
 
 /// The plugin library, built once per test process.
@@ -77,6 +98,10 @@ unsafe fn create_instance(
     obj
 }
 
+fn text(p: *const c_char) -> String {
+    unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+}
+
 fn chars(b: &[c_char]) -> String {
     let b: Vec<u8> = b
         .iter()
@@ -84,6 +109,58 @@ fn chars(b: &[c_char]) -> String {
         .map(|&c| c as u8)
         .collect();
     String::from_utf8_lossy(&b).into_owned()
+}
+
+unsafe extern "C" fn host_extension(_: *const clap_host, _: *const c_char) -> *const c_void {
+    null()
+}
+unsafe extern "C" fn host_request(_: *const clap_host) {}
+
+unsafe extern "C" fn no_events(_: *const clap_input_events) -> u32 {
+    0
+}
+unsafe extern "C" fn no_event(_: *const clap_input_events, _: u32) -> *const clap_event_header {
+    null()
+}
+unsafe extern "C" fn drop_event(_: *const clap_output_events, _: *const clap_event_header) -> bool {
+    true
+}
+
+/// A state blob read by the plugin.
+struct Reader {
+    data: Vec<u8>,
+    pos: usize,
+}
+
+unsafe extern "C" fn read(s: *const clap_istream, buf: *mut c_void, size: u64) -> i64 {
+    let r = unsafe { &mut *((*s).ctx as *mut Reader) };
+    let n = (size as usize).min(r.data.len() - r.pos);
+    unsafe {
+        std::ptr::copy_nonoverlapping(r.data[r.pos..].as_ptr(), buf as *mut u8, n);
+    }
+    r.pos += n;
+    n as i64
+}
+
+/// nice-plug's CLAP state of an instance: the length (u64, little-endian), then the
+/// `PluginState` as JSON, its parameters by id and its persisted fields.
+fn state_blob(p: &orb_plugin::instance::OrbParams) -> Vec<u8> {
+    let params: BTreeMap<String, serde_json::Value> = p
+        .ids()
+        .iter()
+        .zip(p.values())
+        .map(|(id, v)| (id.clone(), serde_json::json!({ "i32": v })))
+        .collect();
+    let fields: BTreeMap<String, String> = p.serialize_fields();
+    let json = serde_json::to_vec(&serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "params": params,
+        "fields": fields,
+    }))
+    .unwrap();
+    let mut blob = (json.len() as u64).to_le_bytes().to_vec();
+    blob.extend(json);
+    blob
 }
 
 /// The per-device output buses a host gives the plugin besides the main one (task-256): each
@@ -107,6 +184,192 @@ impl Aux {
             let (l, r) = (it.next().unwrap(), it.next().unwrap());
             [l[pos..].as_mut_ptr(), r[pos..].as_mut_ptr()]
         })
+    }
+
+    /// Bus `c`, interleaved.
+    fn bus(&self, c: usize) -> Vec<f32> {
+        let (l, r) = (&self.chans[2 * c], &self.chans[2 * c + 1]);
+        l.iter().zip(r).flat_map(|(&a, &b)| [a, b]).collect()
+    }
+}
+
+/// A CLAP stereo buffer of the channel pointers `chans`.
+fn clap_stereo(chans: &mut [*mut f32; 2]) -> clap_audio_buffer {
+    clap_audio_buffer {
+        data32: chans.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    }
+}
+
+/// The CLAP tests init and deinit the one entry of the library: one at a time.
+static CLAP_ENTRY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn the_clap_entry_has_the_identity_and_plays_a_restored_song() {
+    const FRAMES: usize = 30_000;
+    const BUF: usize = 512;
+    let _entry = CLAP_ENTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let lib = load();
+    let entry: libloading::Symbol<*const clap_plugin_entry> =
+        unsafe { lib.get(b"clap_entry\0") }.unwrap();
+    let entry = unsafe { &**entry };
+    let path = CString::new(library().to_string_lossy().as_bytes()).unwrap();
+    unsafe {
+        assert!((entry.init.unwrap())(path.as_ptr()));
+        let factory = (entry.get_factory.unwrap())(CLAP_PLUGIN_FACTORY_ID.as_ptr())
+            as *const clap_plugin_factory;
+        assert!(!factory.is_null());
+        let f = &*factory;
+        assert_eq!((f.get_plugin_count.unwrap())(factory), 1);
+        let d = &*(f.get_plugin_descriptor.unwrap())(factory, 0);
+        assert_eq!(text(d.id), "io.github.pingw33n.openrb-338");
+        assert_eq!(text(d.name), "OpenRB-338");
+        assert_eq!(text(d.vendor), "OpenRB-338");
+        assert_eq!(text(d.url), "https://pingw33n.github.io/OpenRB-338/");
+        let mut features = Vec::new();
+        let mut fp = d.features;
+        while !(*fp).is_null() {
+            features.push(text(*fp));
+            fp = fp.add(1);
+        }
+        // task-185: Instrument|Synth; stereo is the port layout
+        assert_eq!(features, ["instrument", "synthesizer", "stereo"]);
+
+        let host_info = clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: null_mut(),
+            name: c"orb-plugin test".as_ptr(),
+            vendor: c"OpenRB-338".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"0".as_ptr(),
+            get_extension: Some(host_extension),
+            request_restart: Some(host_request),
+            request_process: Some(host_request),
+            request_callback: Some(host_request),
+        };
+        let plugin = (f.create_plugin.unwrap())(factory, &host_info, d.id);
+        assert!(!plugin.is_null());
+        let pl = &*plugin;
+        assert!((pl.init.unwrap())(plugin));
+
+        // task-256, task-300: the Mix and every aux output (devices, then drums), stereo, no input
+        let ports = (pl.get_extension.unwrap())(plugin, CLAP_EXT_AUDIO_PORTS.as_ptr())
+            as *const clap_plugin_audio_ports;
+        assert!(!ports.is_null());
+        let ports = &*ports;
+        assert_eq!((ports.count.unwrap())(plugin, true), 0);
+        let count = 1 + orb_plugin::OUTPUT_NAMES.len() as u32;
+        assert_eq!((ports.count.unwrap())(plugin, false), count);
+        let mut names = Vec::new();
+        for i in 0..count {
+            let mut info: clap_audio_port_info = std::mem::zeroed();
+            assert!((ports.get.unwrap())(plugin, i, false, &mut info));
+            assert_eq!(info.channel_count, 2);
+            assert_eq!(text(info.port_type), "stereo");
+            assert_eq!(info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0, i == 0);
+            names.push(chars(&info.name));
+        }
+        let want: Vec<String> = std::iter::once("Mix")
+            .chain(orb_plugin::OUTPUT_NAMES)
+            .map(String::from)
+            .collect();
+        assert_eq!(names, want);
+
+        // the state of an instance with a song in pattern mode
+        let song = with_song("full_mix");
+        let state = (pl.get_extension.unwrap())(plugin, CLAP_EXT_STATE.as_ptr())
+            as *const clap_plugin_state;
+        assert!(!state.is_null());
+        let mut reader = Reader {
+            data: state_blob(&song),
+            pos: 0,
+        };
+        let stream = clap_istream {
+            ctx: &mut reader as *mut Reader as *mut c_void,
+            read: Some(read),
+        };
+        assert!(((*state).load.unwrap())(plugin, &stream), "the state loads");
+
+        assert!((pl.activate.unwrap())(plugin, 44_100.0, 1, BUF as u32));
+        let latency = (pl.get_extension.unwrap())(plugin, CLAP_EXT_LATENCY.as_ptr())
+            as *const clap_plugin_latency;
+        assert_eq!(((*latency).get.unwrap())(plugin), 64);
+        assert!((pl.start_processing.unwrap())(plugin));
+        let (mut l, mut r) = (vec![0f32; FRAMES], vec![0f32; FRAMES]);
+        let in_events = clap_input_events {
+            ctx: null_mut(),
+            size: Some(no_events),
+            get: Some(no_event),
+        };
+        let out_events = clap_output_events {
+            ctx: null_mut(),
+            try_push: Some(drop_event),
+        };
+        // the host plays, without a tempo or a position: pattern mode plays the song
+        // free-running at its tempo (common::PLAYING)
+        let transport = clap_event_transport {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_transport>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: CLAP_EVENT_TRANSPORT,
+                flags: 0,
+            },
+            flags: CLAP_TRANSPORT_IS_PLAYING,
+            song_pos_beats: 0,
+            song_pos_seconds: 0,
+            tempo: 0.0,
+            tempo_inc: 0.0,
+            loop_start_beats: 0,
+            loop_end_beats: 0,
+            loop_start_seconds: 0,
+            loop_end_seconds: 0,
+            bar_start: 0,
+            bar_number: 0,
+            tsig_num: 4,
+            tsig_denom: 4,
+        };
+        let mut aux = Aux::new(FRAMES);
+        let mut pos = 0;
+        while pos < FRAMES {
+            let n = BUF.min(FRAMES - pos);
+            let mut chans = [l[pos..].as_mut_ptr(), r[pos..].as_mut_ptr()];
+            let mut ap = aux.ptrs(pos);
+            // the Mix, then every aux bus (task-256, task-300)
+            let mut out: Vec<_> = std::iter::once(clap_stereo(&mut chans))
+                .chain(ap.iter_mut().map(clap_stereo))
+                .collect();
+            let p = clap_process {
+                steady_time: pos as i64,
+                frames_count: n as u32,
+                transport: &transport,
+                audio_inputs: null(),
+                audio_outputs: out.as_mut_ptr(),
+                audio_inputs_count: 0,
+                audio_outputs_count: out.len() as u32,
+                in_events: &in_events,
+                out_events: &out_events,
+            };
+            assert_ne!((pl.process.unwrap())(plugin, &p), CLAP_PROCESS_ERROR);
+            pos += n;
+        }
+        (pl.stop_processing.unwrap())(plugin);
+        (pl.deactivate.unwrap())(plugin);
+        (pl.destroy.unwrap())(plugin);
+        (entry.deinit.unwrap())();
+
+        let got: Vec<f32> = l.into_iter().zip(r).flat_map(|(a, b)| [a, b]).collect();
+        assert!(common::peak(&got) > 0.05, "the song plays");
+        let want = host(&song, &mut activate(&song, 44_100), FRAMES, BUF, &[]);
+        let first = want.iter().zip(&got).position(|(a, b)| a != b);
+        assert_eq!(first, None, "first difference at sample {first:?}");
+        // task-256: every device of the song sounds on its own bus
+        for c in 0..orb_plugin::core::DEVICE_OUTPUTS {
+            assert!(common::peak(&aux.bus(c)) > 0.01, "bus {c} sounds");
+        }
     }
 }
 
@@ -242,6 +505,157 @@ impl FirstNote {
             "{what} {self:?}: first difference at sample {first:?}"
         );
     }
+}
+
+/// The input events of a CLAP `process` call: `ctx` is a `Vec<clap_event_note>`.
+unsafe extern "C" fn notes_size(l: *const clap_input_events) -> u32 {
+    unsafe { (*((*l).ctx as *const Vec<clap_event_note>)).len() as u32 }
+}
+unsafe extern "C" fn notes_get(l: *const clap_input_events, i: u32) -> *const clap_event_header {
+    let notes = unsafe { &*((*l).ctx as *const Vec<clap_event_note>) };
+    &notes[i as usize].header
+}
+
+/// task-226 through the CLAP wrapper: an offline render as Reaper starts it (activate, then
+/// `process` from steady time 0 with the transport playing and a note-on at time 0), and a
+/// realtime start (stopped calls, then the transport plays with a note-on at time 0 of that
+/// call), the cases of [`FIRST_NOTES`].
+#[test]
+fn a_note_at_frame_0_of_the_first_playing_clap_call_sounds() {
+    let _entry = CLAP_ENTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let lib = load();
+    let entry: libloading::Symbol<*const clap_plugin_entry> =
+        unsafe { lib.get(b"clap_entry\0") }.unwrap();
+    let entry = unsafe { &**entry };
+    let path = CString::new(library().to_string_lossy().as_bytes()).unwrap();
+    unsafe {
+        assert!((entry.init.unwrap())(path.as_ptr()));
+        let factory = (entry.get_factory.unwrap())(CLAP_PLUGIN_FACTORY_ID.as_ptr())
+            as *const clap_plugin_factory;
+        for case in FIRST_NOTES {
+            let (l, r) = clap_first_note(factory, case);
+            case.check("CLAP", l, r);
+        }
+        (entry.deinit.unwrap())();
+    }
+}
+
+/// One [`FirstNote`] run in a new CLAP instance of `factory`.
+unsafe fn clap_first_note(
+    factory: *const clap_plugin_factory,
+    case: FirstNote,
+) -> (Vec<f32>, Vec<f32>) {
+    let frames = case.frames();
+    let (mut l, mut r) = (vec![0f32; frames], vec![0f32; frames]);
+    let mut aux = Aux::new(frames);
+    unsafe {
+        let f = &*factory;
+        let d = &*(f.get_plugin_descriptor.unwrap())(factory, 0);
+        let host_info = clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: null_mut(),
+            name: c"orb-plugin test".as_ptr(),
+            vendor: c"OpenRB-338".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"0".as_ptr(),
+            get_extension: Some(host_extension),
+            request_restart: Some(host_request),
+            request_process: Some(host_request),
+            request_callback: Some(host_request),
+        };
+        let plugin = (f.create_plugin.unwrap())(factory, &host_info, d.id);
+        let pl = &*plugin;
+        assert!((pl.init.unwrap())(plugin));
+        assert!((pl.activate.unwrap())(
+            plugin,
+            case.rate as f64,
+            1,
+            NOTE_BUF as u32
+        ));
+        assert!((pl.start_processing.unwrap())(plugin));
+        let note = clap_event_note {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_note>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: CLAP_EVENT_NOTE_ON,
+                flags: 0,
+            },
+            note_id: -1,
+            port_index: 0,
+            channel: case.channel as i16,
+            key: case.key as i16,
+            velocity: NOTE_VELOCITY as f64 / 127.0,
+        };
+        let out_events = clap_output_events {
+            ctx: null_mut(),
+            try_push: Some(drop_event),
+        };
+        let mut transport = clap_event_transport {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_transport>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: CLAP_EVENT_TRANSPORT,
+                flags: 0,
+            },
+            flags: CLAP_TRANSPORT_IS_PLAYING | CLAP_TRANSPORT_HAS_TEMPO,
+            song_pos_beats: 0,
+            song_pos_seconds: 0,
+            tempo: NOTE_BPM,
+            tempo_inc: 0.0,
+            loop_start_beats: 0,
+            loop_end_beats: 0,
+            loop_start_seconds: 0,
+            loop_end_seconds: 0,
+            bar_start: 0,
+            bar_number: 0,
+            tsig_num: 4,
+            tsig_denom: 4,
+        };
+        let mut pos = 0;
+        while pos < frames {
+            let n = case.len_at(pos);
+            transport.flags = if case.playing(pos) {
+                CLAP_TRANSPORT_IS_PLAYING | CLAP_TRANSPORT_HAS_TEMPO
+            } else {
+                CLAP_TRANSPORT_HAS_TEMPO
+            };
+            let mut notes: Vec<clap_event_note> = if case.note_at(pos) {
+                vec![note]
+            } else {
+                Vec::new()
+            };
+            let in_events = clap_input_events {
+                ctx: &mut notes as *mut Vec<clap_event_note> as *mut c_void,
+                size: Some(notes_size),
+                get: Some(notes_get),
+            };
+            let mut chans = [l[pos..].as_mut_ptr(), r[pos..].as_mut_ptr()];
+            let mut ap = aux.ptrs(pos);
+            // the Mix, then every aux bus (task-256, task-300)
+            let mut out: Vec<_> = std::iter::once(clap_stereo(&mut chans))
+                .chain(ap.iter_mut().map(clap_stereo))
+                .collect();
+            let p = clap_process {
+                steady_time: pos as i64,
+                frames_count: n as u32,
+                transport: &transport,
+                audio_inputs: null(),
+                audio_outputs: out.as_mut_ptr(),
+                audio_inputs_count: 0,
+                audio_outputs_count: out.len() as u32,
+                in_events: &in_events,
+                out_events: &out_events,
+            };
+            assert_ne!((pl.process.unwrap())(plugin, &p), CLAP_PROCESS_ERROR);
+            pos += n;
+        }
+        (pl.stop_processing.unwrap())(plugin);
+        (pl.deactivate.unwrap())(plugin);
+        (pl.destroy.unwrap())(plugin);
+    }
+    (l, r)
 }
 
 /// The event list of a VST3 `process` call.
@@ -500,6 +914,220 @@ fn the_vst3_factory_has_the_identity() {
         assert_eq!(shape(&v), Some(about), "{v}");
         ((*(*f2).vtbl).base.base.release)(f2 as *mut _);
         (vt.base.release)(f as *mut _);
+    }
+}
+
+/// The spec of a parameter by its host name ([`params::name`]).
+fn spec_named(name: &str) -> &'static params::Spec {
+    let found: Vec<_> = params::SPECS
+        .iter()
+        .filter(|s| params::name(s.target) == name)
+        .collect();
+    assert_eq!(found.len(), 1, "{name}");
+    found[0]
+}
+
+/// The CLAP value of the integer `v` as the released build gave it (its `IntParam`: the f32
+/// normalized value times the step count, in f64), and as the new build gives it.
+fn clap_value(s: &params::Spec, v: i32) -> f64 {
+    let n = (s.max - s.min) as i32;
+    ((v - s.min as i32) as f32 / n as f32) as f64 * n as f64
+}
+
+/// A state blob being written by the plugin.
+unsafe extern "C" fn write(s: *const clap_ostream, buf: *const c_void, size: u64) -> i64 {
+    let w = unsafe { &mut *((*s).ctx as *mut Vec<u8>) };
+    w.extend_from_slice(unsafe { std::slice::from_raw_parts(buf as *const u8, size as usize) });
+    size as i64
+}
+
+/// One parameter change event for [`one_event`].
+struct OneEvent(clap_event_param_value);
+
+unsafe extern "C" fn one_size(_: *const clap_input_events) -> u32 {
+    1
+}
+unsafe extern "C" fn one_get(l: *const clap_input_events, _: u32) -> *const clap_event_header {
+    let e = unsafe { &*((*l).ctx as *const OneEvent) };
+    &e.0.header
+}
+
+/// task-275: through the CLAP export, the 0..127 values are not stepped and keep the CLAP range
+/// 0..127 (the released build's, as stepped `IntParam`s: a host's saved CLAP values and
+/// automation keep their meaning; the forked nice-plug's `clap_scale`); every other parameter
+/// stays stepped with the range it had. A state in the released build's form (every parameter
+/// `{"i32": v}`) restores its values; a fractional host value is shown as its integer, saved
+/// as an `f32` and restored.
+#[test]
+fn the_clap_parameters_are_continuous_and_keep_their_values() {
+    use clap_sys::ext::params::{
+        CLAP_EXT_PARAMS, CLAP_PARAM_IS_STEPPED, clap_param_info, clap_plugin_params,
+    };
+    use clap_sys::ext::state::clap_plugin_state;
+    let _entry = CLAP_ENTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let lib = load();
+    let entry: libloading::Symbol<*const clap_plugin_entry> =
+        unsafe { lib.get(b"clap_entry\0") }.unwrap();
+    let entry = unsafe { &**entry };
+    let path = CString::new(library().to_string_lossy().as_bytes()).unwrap();
+    // an instance with a song and unusual knob values, saved as the released build saved it
+    let song = with_song("full_mix");
+    common::set(&song, "d1c3", 101);
+    common::set(&song, "d0c7", 3);
+    common::set(&song, "d5c1", 7);
+    let want: BTreeMap<String, i32> = song.ids().iter().cloned().zip(song.values()).collect();
+    unsafe {
+        assert!((entry.init.unwrap())(path.as_ptr()));
+        let factory = (entry.get_factory.unwrap())(CLAP_PLUGIN_FACTORY_ID.as_ptr())
+            as *const clap_plugin_factory;
+        let f = &*factory;
+        let d = &*(f.get_plugin_descriptor.unwrap())(factory, 0);
+        let host_info = clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: null_mut(),
+            name: c"orb-plugin test".as_ptr(),
+            vendor: c"OpenRB-338".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"0".as_ptr(),
+            get_extension: Some(host_extension),
+            request_restart: Some(host_request),
+            request_process: Some(host_request),
+            request_callback: Some(host_request),
+        };
+        let new = || {
+            let plugin = (f.create_plugin.unwrap())(factory, &host_info, d.id);
+            assert!(!plugin.is_null());
+            assert!(((*plugin).init.unwrap())(plugin));
+            plugin
+        };
+        let plugin = new();
+        let pl = &*plugin;
+        let ext = |plugin: *const clap_plugin, id: &CStr| {
+            ((*plugin).get_extension.unwrap())(plugin, id.as_ptr())
+        };
+        let prm = &*(ext(plugin, CLAP_EXT_PARAMS) as *const clap_plugin_params);
+        let st = &*(ext(plugin, CLAP_EXT_STATE) as *const clap_plugin_state);
+        let n = (prm.count.unwrap())(plugin);
+        assert_eq!(n as usize, params::COUNT);
+        // the id (CLAP's) and the spec of each parameter
+        let mut by_id = Vec::new();
+        let mut continuous = 0;
+        for i in 0..n {
+            let mut info: clap_param_info = std::mem::zeroed();
+            assert!((prm.get_info.unwrap())(plugin, i, &mut info));
+            let s = spec_named(&chars(&info.name));
+            let stepped = info.flags & CLAP_PARAM_IS_STEPPED != 0;
+            assert_eq!(stepped, !s.continuous(), "{}", chars(&info.name));
+            assert_eq!(info.min_value, 0.0);
+            assert_eq!(
+                info.max_value,
+                (s.max - s.min) as f64,
+                "{}",
+                chars(&info.name)
+            );
+            assert_eq!(info.default_value, clap_value(s, s.default as i32));
+            continuous += s.continuous() as usize;
+            by_id.push((info.id, s));
+        }
+        assert_eq!(continuous, 86);
+        let id_of = |pid: &str| {
+            by_id
+                .iter()
+                .find(|(_, s)| params::id(s.target) == pid)
+                .unwrap()
+                .0
+        };
+        let value = |plugin, cid| {
+            let mut v = 0.0;
+            assert!((prm.get_value.unwrap())(plugin, cid, &mut v));
+            v
+        };
+
+        // the released build's state
+        let mut reader = Reader {
+            data: state_blob(&song),
+            pos: 0,
+        };
+        let stream = clap_istream {
+            ctx: &mut reader as *mut Reader as *mut c_void,
+            read: Some(read),
+        };
+        assert!((st.load.unwrap())(plugin, &stream), "the state loads");
+        for (cid, s) in &by_id {
+            let v = want[&params::id(s.target)];
+            assert_eq!(value(plugin, *cid), clap_value(s, v), "{:?}", s.target);
+        }
+
+        // a host's value between two integers: shown as the nearest
+        let cutoff = id_of("d1c3");
+        let event = OneEvent(clap_event_param_value {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_param_value>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: CLAP_EVENT_PARAM_VALUE,
+                flags: 0,
+            },
+            param_id: cutoff,
+            cookie: null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value: 63.6,
+        });
+        let in_events = clap_input_events {
+            ctx: &event as *const OneEvent as *mut c_void,
+            size: Some(one_size),
+            get: Some(one_get),
+        };
+        let out_events = clap_output_events {
+            ctx: null_mut(),
+            try_push: Some(drop_event),
+        };
+        (prm.flush.unwrap())(plugin, &in_events, &out_events);
+        let got = value(plugin, cutoff);
+        assert!((got - 63.6).abs() < 1e-4, "{got}");
+        let mut text = [0 as c_char; 64];
+        assert!((prm.value_to_text.unwrap())(
+            plugin,
+            cutoff,
+            got,
+            text.as_mut_ptr(),
+            64
+        ));
+        assert_eq!(chars(&text), "64");
+
+        // the new build's state: the continuous values as f32, the rest as i32; it restores
+        let mut saved = Vec::<u8>::new();
+        let out = clap_ostream {
+            ctx: &mut saved as *mut Vec<u8> as *mut c_void,
+            write: Some(write),
+        };
+        assert!((st.save.unwrap())(plugin, &out));
+        let json: serde_json::Value = serde_json::from_slice(&saved[8..]).unwrap();
+        for s in &params::SPECS {
+            let v = &json["params"][params::id(s.target)];
+            let key = if s.continuous() { "f32" } else { "i32" };
+            assert!(v.get(key).is_some(), "{}: {v}", params::id(s.target));
+        }
+        let fresh = new();
+        let mut reader = Reader {
+            data: saved,
+            pos: 0,
+        };
+        let stream = clap_istream {
+            ctx: &mut reader as *mut Reader as *mut c_void,
+            read: Some(read),
+        };
+        let st2 = &*(ext(fresh, CLAP_EXT_STATE) as *const clap_plugin_state);
+        assert!((st2.load.unwrap())(fresh, &stream));
+        for (cid, s) in &by_id {
+            assert_eq!(value(fresh, *cid), value(plugin, *cid), "{:?}", s.target);
+        }
+        (pl.destroy.unwrap())(plugin);
+        ((*fresh).destroy.unwrap())(fresh);
+        (entry.deinit.unwrap())();
     }
 }
 
