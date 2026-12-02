@@ -77,7 +77,7 @@ const progress = (text, fraction) => {
 // the browser's: a page cannot take them (docs/ui_spec.md section 26). Y is taken only with
 // Shift (File > Open Random from Collection, which Firefox and Edge bind as Ctrl+Shift+Y):
 // a plain Ctrl+Y (redo, history) stays the browser's.
-const KEYS = new Set(["d", "e", "f", "g", "i", "l", "z"]);
+const KEYS = new Set(["b", "d", "e", "f", "g", "i", "l", "z"]);
 window.addEventListener("keydown", (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
   const k = e.key.toLowerCase();

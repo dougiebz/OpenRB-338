@@ -162,6 +162,8 @@ pub enum Cmd {
     DuplicatePattern,
     /// Edit > Clear Pattern, no shortcut ([`App::clear_pattern`], task-290).
     ClearPattern,
+    /// Edit > Randomize 303 Pattern, Ctrl/Cmd+B ([`App::randomize_303`]; this fork's addition).
+    Randomize303,
     /// Edit > Initialize Loop from Pattern Mode, the original's command 306 (song mode only;
     /// [`App::init_from_pattern`], task-306).
     InitLoop,
@@ -1436,6 +1438,7 @@ impl App {
             Cmd::PastePattern => self.paste_pattern(),
             Cmd::DuplicatePattern => self.duplicate_pattern(),
             Cmd::ClearPattern => self.clear_pattern(),
+            Cmd::Randomize303 => self.randomize_303(),
             Cmd::InitLoop => self.init_from_pattern(false),
             Cmd::InitSong => {
                 if self.can_init() {
@@ -1699,6 +1702,34 @@ impl App {
         // the status also when the pattern was empty already (the user's review, round 1)
         self.write_pattern(r, p, &empty, "Clear Pattern");
         self.status = Some(format!("{}: {} cleared", ROW_NAMES[r], pattern_name(p)));
+    }
+
+    /// Edit > Randomize 303 Pattern (Ctrl/Cmd+B; this fork's addition, after upstream pull
+    /// request 9): the target pattern ([`App::pattern_target`]) gets a new random line in a
+    /// scale on its key ([`crate::random303::randomize`]); the shuffle flag and the length stay.
+    /// One write with Undo, as Paste Pattern; the song is marked modified. A drum row's
+    /// pattern is left alone, with a status message.
+    pub fn randomize_303(&mut self) {
+        if let Some((r, p)) = self.pattern_target() {
+            self.randomize_303_at(r, p);
+        }
+    }
+
+    /// [`App::randomize_303`] of pattern `p` of row `r`.
+    pub(crate) fn randomize_303_at(&mut self, r: usize, p: u8) {
+        if r >= 2 {
+            self.status = Some(format!(
+                "Randomize 303 Pattern: {} is not a 303",
+                ROW_NAMES[r]
+            ));
+            return;
+        }
+        let Some(link) = &self.link else {
+            return;
+        };
+        let bytes = crate::random303::randomize(link.pattern(r, p), &mut self.rng);
+        self.write_pattern(r, p, &bytes, "Randomize 303 Pattern");
+        self.status = Some(format!("{}: {} randomized", ROW_NAMES[r], pattern_name(p)));
     }
 
     /// A paste of the system clipboard's `text` (Ctrl/Cmd+V, the standalone's Edit > Paste
@@ -2278,6 +2309,20 @@ impl App {
                 if r.clicked() {
                     *cmd = Some(c);
                 }
+            }
+            // this fork's addition (after upstream pull request 9): enabled when the target
+            // pattern is a 303's
+            let on = song && self.focused_editor().unwrap_or(self.panel.focus) < 2;
+            let text = "Randomize 303 Pattern";
+            let r = item_if(ui, on, text, key(&shortcuts::RANDOMIZE_303));
+            self.edit_items.push((text, r.rect, on));
+            let r = if on || !song {
+                r
+            } else {
+                r.on_disabled_hover_text("Needs a 303 row or 303 pattern editor focused.")
+            };
+            if r.clicked() {
+                *cmd = Some(Cmd::Randomize303);
             }
             ui.separator();
             // the original's commands 306 and 307, enabled in song mode only (task-306); not in a

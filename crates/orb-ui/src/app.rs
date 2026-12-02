@@ -155,6 +155,9 @@ pub struct App {
     pub(crate) clip_text: Option<String>,
     /// What Edit > Undo puts back (`App::undo`).
     pub(crate) undo: Option<crate::menu::Undo>,
+    /// The random numbers of Edit > Randomize 303 Pattern ([`crate::random303`]); a test may
+    /// seed it.
+    pub rng: crate::random303::Rng,
     /// The 303 pattern editors' windows, by 303 (Edit > 303-1 and 303-2 Pattern Editor...,
     /// tasks 274 and 290).
     pub(crate) editors: [crate::pattern_editor::Editor; 2],
@@ -314,6 +317,7 @@ impl App {
             clipboard: crate::clipboard::Clipboard::memory(),
             clip_text: None,
             undo: None,
+            rng: crate::random303::Rng::from_entropy(),
             editors: [
                 crate::pattern_editor::Editor::new(0),
                 crate::pattern_editor::Editor::new(1),
@@ -1454,7 +1458,7 @@ impl App {
         }
     }
 
-    /// The Edit menu's keys: Ctrl/Cmd+Z and +D, and egui's Cut, Copy and Paste events
+    /// The Edit menu's keys: Ctrl/Cmd+Z, +D and +B, and egui's Cut, Copy and Paste events
     /// (docs/ui_spec.md section 16). A Cut or Copy while a window's text is selected is the
     /// text's.
     fn pattern_keys(&mut self, ui: &Ui) {
@@ -1463,6 +1467,9 @@ impl App {
         }
         if shortcuts::consume(ui, &shortcuts::DUPLICATE) {
             self.command(Cmd::DuplicatePattern);
+        }
+        if shortcuts::consume(ui, &shortcuts::RANDOMIZE_303) {
+            self.command(Cmd::Randomize303);
         }
         let text_selected = ui
             .ctx()

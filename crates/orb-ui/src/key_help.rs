@@ -313,6 +313,11 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                 menu_row(is_mac, &shortcuts::DUPLICATE, "Edit > Duplicate Pattern"),
                 menu_row(
                     is_mac,
+                    &shortcuts::RANDOMIZE_303,
+                    "Edit > Randomize 303 Pattern",
+                ),
+                menu_row(
+                    is_mac,
                     &shortcuts::KEYS_SYNTH,
                     "Options > Program Synth from Keyboard",
                 ),
@@ -775,7 +780,7 @@ mod tests {
                 .map(|r| r.keys.clone())
                 .collect()
         };
-        let keys = ["N", "O", "S", "I", "Z", "X", "C", "V", "D", "F", "G"];
+        let keys = ["N", "O", "S", "I", "Z", "X", "C", "V", "D", "B", "F", "G"];
         // Mods > Info (task-336) is the one shifted row here, after File > Info
         let want = |cmd: &str, shifted: &str| -> Vec<String> {
             let mut v: Vec<String> = keys.iter().map(|k| format!("{cmd}+{k}")).collect();
