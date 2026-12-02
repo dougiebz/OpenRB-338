@@ -85,6 +85,11 @@ pub enum Mode {
     /// plugin just inserted makes no sound of its own, as the mode parameter's Stop before.
     #[default]
     Note,
+    /// This fork's Song Mode: the song plays as an arrangement (its pattern changes and knob
+    /// moves) while the host plays, its position the host's (host bar 1 = song bar 1, a jump
+    /// chases the song's state there), at the host's tempo, ReBirth's own loop off. A controller
+    /// the host automates holds against the song's track. Notes 0..31 select nothing.
+    Song,
 }
 
 impl Mode {
@@ -98,6 +103,7 @@ impl Mode {
             Mode::Latch => 0,
             Mode::Gate => 1,
             Mode::Note => 2,
+            Mode::Song => 3,
         }
     }
 
@@ -105,6 +111,7 @@ impl Mode {
         match v {
             0 => Mode::Latch,
             1 => Mode::Gate,
+            3 => Mode::Song,
             _ => Mode::Note,
         }
     }

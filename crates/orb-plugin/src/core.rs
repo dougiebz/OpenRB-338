@@ -241,6 +241,9 @@ struct Engine {
     delay: u64,
     /// The Panic requests seen ([`Shared::panics`]).
     panics: u32,
+    /// This fork's Song Mode: the parameters the host has moved in it, each holding its
+    /// controller against the song's track (`Command::Hold`), in the order first moved.
+    song_holds: Vec<usize>,
 }
 
 impl Engine {
@@ -274,6 +277,62 @@ impl Engine {
     /// Whether the preview runs or is about to (the main thread has turned it on).
     fn previewing(&self) -> bool {
         self.preview || self.shared.previewing()
+    }
+
+    /// The mode as the main thread has it; entering or leaving Song Mode switches the engine's
+    /// song mode (this fork's).
+    fn take_mode(&mut self) {
+        let old = self.mode;
+        self.mode = self.shared.mode();
+        if old == self.mode {
+            return;
+        }
+        if self.mode == Mode::Song {
+            self.enter_song();
+        } else if old == Mode::Song {
+            self.send(Command::SongMode(false));
+            self.send(Command::ReleaseHolds);
+            self.song_holds.clear();
+            self.following = false;
+        }
+    }
+
+    /// The engine in song mode with ReBirth's loop off (the host's loop is the one that
+    /// counts), the holds of the parameters the host moved in it, and a fresh start at the
+    /// host's position at the next block (its locate chases the song's state there).
+    fn enter_song(&mut self) {
+        self.send(Command::SongMode(true));
+        self.send(Command::LoopOn(false));
+        for i in 0..self.song_holds.len() {
+            if let params::Target::Ctrl(device, ctrl) = SPECS[self.song_holds[i]].target {
+                self.send(Command::Hold { device, ctrl });
+            }
+        }
+        self.following = false;
+    }
+
+    /// In Song Mode, a parameter the host moved: it holds its controller against the song.
+    fn hold_param(&mut self, i: usize) {
+        if self.mode != Mode::Song || self.song_holds.contains(&i) {
+            return;
+        }
+        if let params::Target::Ctrl(device, ctrl) = SPECS[i].target {
+            self.song_holds.push(i);
+            self.send(Command::Hold { device, ctrl });
+        }
+    }
+
+    /// After a locate in Song Mode: the chase set every controller from the song, so the held
+    /// ones get the host's values back.
+    fn reapply_holds(&mut self) {
+        if self.mode != Mode::Song {
+            return;
+        }
+        for k in 0..self.song_holds.len() {
+            let i = self.song_holds[k];
+            let v = self.host[i];
+            self.apply_one(i, v);
+        }
     }
 
     /// Parameter `i` at `v`: its message unless the engine already plays it.
@@ -382,7 +441,7 @@ impl Engine {
 
     /// Before a block: the mode, and the preview's entry, exit and changes (task-217).
     fn modes(&mut self) {
-        self.mode = self.shared.mode();
+        self.take_mode();
         let preview = self.shared.previewing();
         if preview != self.preview {
             self.preview = preview;
@@ -443,6 +502,9 @@ impl Engine {
         if id != self.song {
             self.song = id;
             self.song_tempo = self.audio.newest().frame.seq.globals.tempo;
+            if self.mode == Mode::Song {
+                self.enter_song();
+            }
         }
         // the block's host timeline frame
         let h = (self.blocks * BLOCK as u64) as f64 * self.rate as f64 / ENGINE_RATE as f64;
@@ -507,11 +569,13 @@ impl Engine {
             // the host starts: a clean start at its position
             self.send(Command::Stop);
             self.send(Command::Locate(at));
+            self.reapply_holds();
             self.send(Command::Play);
         } else {
             let expected = self.last_tick + tempo as f64 * TEMPO_STEP;
             if (tick - expected).abs() >= 1.0 {
                 self.send(Command::Locate(at));
+                self.reapply_holds();
             }
         }
         self.send(Command::Position(tick));
@@ -587,7 +651,7 @@ impl Engine {
             // a section's channel
             let device: Device = ROWS[c as usize];
             // the mode as the main thread has it now, not as of the last block
-            self.mode = self.shared.mode();
+            self.take_mode();
             self.gates();
             match self.mode {
                 Mode::Note => {
@@ -762,7 +826,8 @@ impl Core {
         Core {
             engine: Engine {
                 audio,
-                mode: shared.mode(),
+                // the first block takes the mode, and enters Song Mode when that is saved
+                mode: Mode::Note,
                 // the first block turns the gates on in Gate Pattern Mode
                 gating: false,
                 held: Default::default(),
@@ -788,6 +853,7 @@ impl Core {
                 panics,
                 midi,
                 delay,
+                song_holds: Vec::new(),
             },
             out,
             rate,
@@ -933,6 +999,7 @@ impl Core {
             }
             self.engine.host[i] = v;
             if !preview {
+                self.engine.hold_param(i);
                 self.engine.apply_one(i, v);
             }
         }

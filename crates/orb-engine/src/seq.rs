@@ -995,6 +995,23 @@ impl Sequencer {
         self.last_tick = p;
     }
 
+    /// Not in the original (this fork's plugin song mode): holds controller `ctrl` of
+    /// `device`'s track against the song, as the record hook's hold byte does, so the clock's
+    /// apply loops skip its events (a chase still sets it). Used while a host automates that
+    /// controller; [`Sequencer::release_holds`] lets go of every hold.
+    pub fn hold_ctrl(&mut self, device: Device, ctrl: u8) {
+        for tr in self.tracks.iter_mut().filter(|t| t.device == device) {
+            tr.hold[ctrl as usize & 127] = true;
+        }
+    }
+
+    /// Not in the original: every track's hold mask cleared (see [`Sequencer::hold_ctrl`]).
+    pub fn release_holds(&mut self) {
+        for tr in &mut self.tracks {
+            tr.hold = [false; 128];
+        }
+    }
+
     /// `sub_1001F8B0`, the position alone (`fild [esp+arg_0]; fstp qword ptr [ecx]`): no chase,
     /// no relocate, the last tick kept. The TopHat host sync (`sub_1001C2F4`, 0x1001C38F) sets
     /// the position so to the host's tick in each audio call while the host does not jump

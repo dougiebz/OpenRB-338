@@ -2710,6 +2710,24 @@ impl App {
             // plugin's audio is the host's (task-191). The plugin has its Output Routing
             // instead (task-300)
             if plugin {
+                // this fork's Song Mode: the song's arrangement, following the host; off goes
+                // back to Latch Pattern Mode
+                if let Some(mode) = self.embed().and_then(|e| e.mode()) {
+                    ui.separator();
+                    let mut on = mode == crate::embed::PluginMode::Song;
+                    let r = ui.checkbox(&mut on, "Song Mode").on_hover_text(
+                        "Play the song's arrangement (its pattern changes and knob moves) in time \
+                         with the host. Knobs the host automates win over the song.",
+                    );
+                    if r.clicked() {
+                        *cmd = Some(Cmd::SetPluginMode(if on {
+                            crate::embed::PluginMode::Song
+                        } else {
+                            crate::embed::PluginMode::Latch
+                        }));
+                        ui.close();
+                    }
+                }
                 if has_routing {
                     ui.separator();
                     let text = format!("{}...", crate::routing_window::TITLE);
