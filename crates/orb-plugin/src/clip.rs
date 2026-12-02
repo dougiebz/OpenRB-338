@@ -132,28 +132,57 @@ fn gate_off(k: u32, s: u32) -> u32 {
 pub fn notes(row: usize, pattern: &[u8], c: &Controls) -> Vec<Note> {
     let mut v = match row {
         0 | 1 => notes_303(pattern, c),
-        2 => notes_drums(pattern, c, key_808, |r, _| {
-            if r[tr808::AC] != 0 {
-                VEL_ACCENT
-            } else {
-                VEL_NORMAL
-            }
-        }),
-        _ => notes_drums(
-            pattern,
-            c,
-            |i, _| key_909(i),
-            |r, v| {
-                // values 1 and 3 are low; 2, 4 and the flam-only 5..255 high; 3 and 4 flam (the
-                // flam-only hit has no band: the step's high hit; `docs/midi.md` 5.6)
-                let high = !matches!(v, 1 | 3);
-                let flam = matches!(v, 3 | 4);
-                VEL_909[flam as usize][high as usize][(r[tr909::AC] != 0) as usize]
-            },
-        ),
+        _ => notes_drums(row, pattern, c),
     };
     v.sort_by_key(|n| (n.start, n.key));
     v
+}
+
+/// The 303's key of a step's six bytes (note, slide, accent, up, down, rest): pattern note 0 is
+/// [`TB303_C`], Up and Down an octave (`docs/midi.md` 5.3). A key outside 0..127 (only a
+/// hand-made note byte gives one) is returned as it is; it has no MIDI note. Shared by the clip
+/// and the plugin's MIDI output ([`crate::midi_out`]), so the two cannot drift apart.
+pub fn key_303(step: &[u8; 6]) -> i32 {
+    let [note, _, _, up, down, _] = *step;
+    // 0x10023E61: (int16)(note + 12*up - 12*down)
+    let semis = (note as i32 + 12 * up as i32 - 12 * down as i32) as i16 as i32;
+    TB303_C + semis
+}
+
+/// The 303's velocity of a step's six bytes: the export's (`docs/midi.md` 5.6).
+pub fn velocity_303(step: &[u8; 6]) -> u8 {
+    if step[2] != 0 { VEL_ACCENT } else { VEL_NORMAL }
+}
+
+/// The note of instrument column `i` (1..11) of a drum step `step` (AC, then the instruments)
+/// of section `row` (2 the 808, 3 the 909), as (key, velocity); `None` when the column has no
+/// hit or no key. The 808's keys follow its shared-slot switches in `c`. Shared by the clip and
+/// the plugin's MIDI output ([`crate::midi_out`]).
+pub fn drum_note(row: usize, i: usize, step: &[u8; 12], c: &Controls) -> Option<(u8, u8)> {
+    let v = *step.get(i)?;
+    if i == 0 || v == 0 {
+        return None;
+    }
+    if row == 2 {
+        let velocity = if step[tr808::AC] != 0 {
+            VEL_ACCENT
+        } else {
+            VEL_NORMAL
+        };
+        return key_808(i, c).map(|k| (k, velocity));
+    }
+    // values 1 and 3 are low; 2, 4 and the flam-only 5..255 high; 3 and 4 flam (the flam-only
+    // hit has no band: the step's high hit; `docs/midi.md` 5.6)
+    let high = !matches!(v, 1 | 3);
+    let flam = matches!(v, 3 | 4);
+    let velocity = VEL_909[flam as usize][high as usize][(step[tr909::AC] != 0) as usize];
+    key_909(i).map(|k| (k, velocity))
+}
+
+/// The 808's shared-slot switches of its live controller bytes (controllers 11, 14, 17, 19,
+/// 21), as [`Controls::switches_808`]: what its step function's trigger reads.
+pub fn switches_808(live: &[u8]) -> [bool; 5] {
+    [11, 14, 17, 19, 21].map(|n| live.get(n).is_none_or(|&b| b != 0))
 }
 
 /// One step of a pattern: its bytes, zero past the end.
@@ -172,13 +201,12 @@ fn notes_303(pattern: &[u8], c: &Controls) -> Vec<Note> {
     let mut sounding: Option<usize> = None;
     let mut slide = false;
     for k in 0..steps(pattern) {
-        let [note, step_slide, accent, up, down, rest] = step_bytes::<6>(pattern, k);
-        // 0x10023E61: (int16)(note + 12*up - 12*down)
-        let semis = (note as i32 + 12 * up as i32 - 12 * down as i32) as i16 as i32;
-        let key = TB303_C + semis;
+        let bytes = step_bytes::<6>(pattern, k);
+        let [_, step_slide, _, _, _, rest] = bytes;
+        let key = key_303(&bytes);
         let valid = (0..=127).contains(&key);
         let key = key.clamp(0, 127) as u8;
-        let velocity = if accent != 0 { VEL_ACCENT } else { VEL_NORMAL };
+        let velocity = velocity_303(&bytes);
         let on = step_on(k, s);
         match sounding {
             // legato: the gate is open and the step before slid; a rest moves the pitch too
@@ -270,28 +298,21 @@ fn key_909(i: usize) -> Option<u8> {
     })
 }
 
-/// A drum machine's notes: every non-zero instrument byte of a step is a hit at the step's start.
-fn notes_drums(
-    pattern: &[u8],
-    c: &Controls,
-    key: impl Fn(usize, &Controls) -> Option<u8>,
-    velocity: impl Fn(&[u8; 12], u8) -> u8,
-) -> Vec<Note> {
+/// A drum machine's notes (`row` 2 the 808, 3 the 909): every non-zero instrument byte of a
+/// step is a hit at the step's start ([`drum_note`]).
+fn notes_drums(row: usize, pattern: &[u8], c: &Controls) -> Vec<Note> {
     let s = shift(pattern, c);
     let mut out = Vec::new();
     for k in 0..steps(pattern) {
-        let row = step_bytes::<12>(pattern, k);
+        let bytes = step_bytes::<12>(pattern, k);
         let start = step_on(k, s);
-        for (i, &v) in row.iter().enumerate().skip(1) {
-            if v == 0 {
-                continue;
-            }
-            if let Some(key) = key(i, c) {
+        for i in 1..12 {
+            if let Some((key, velocity)) = drum_note(row, i, &bytes, c) {
                 out.push(Note {
                     start,
                     end: start + DRUM_LEN,
                     key,
-                    velocity: velocity(&row, v),
+                    velocity,
                 });
             }
         }

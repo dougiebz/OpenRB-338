@@ -21,7 +21,9 @@ mod note_tests;
 #[cfg(test)]
 mod tests;
 
-use crate::frame::{Block, BlockContext, ChannelDevice, Gate, GateClock, SongDevice, gate_arm};
+use crate::frame::{
+    Block, BlockContext, ChannelDevice, Gate, GateClock, SongDevice, StepLog, StepRecord, gate_arm,
+};
 use crate::seq::TrackMut;
 use crate::tables::Tables;
 
@@ -284,6 +286,9 @@ pub struct Tb303 {
     pub held_len: u8,
     /// Not in the original (task-218): the plugin's pattern gate ([`ChannelDevice::set_gate`]).
     pub pattern_gate: Gate,
+    /// Not in the original (task-332): what the step function did, for the plugin's MIDI
+    /// output ([`ChannelDevice::step_record`]). Written by slot 1 only, read by nothing here.
+    pub step_log: StepLog,
 }
 
 impl Default for Tb303 {
@@ -340,6 +345,7 @@ impl Tb303 {
             held: [(0, false); HELD],
             held_len: 0,
             pattern_gate: Gate::default(),
+            step_log: StepLog::default(),
         }
     }
 
@@ -426,6 +432,14 @@ impl Tb303 {
     fn pattern(&self, p: u8) -> &[u8] {
         let at = p as usize * PATTERN_LEN;
         &self.patterns[at..at + PATTERN_LEN]
+    }
+
+    /// Not in the original (task-332): the step function's note-off is recorded when it closes
+    /// the gate ([`Tb303::note_off`] skips it while the last step slides). Reads only.
+    fn log_off(&mut self) {
+        if !self.slide {
+            self.step_log.closed();
+        }
     }
 
     /// Note-off `sub_10023C74`: skipped while the last step slides; else the gate closes and the
@@ -683,8 +697,10 @@ impl SongDevice for Tb303 {
         }
         // 0x10025423: unsigned (t - base) % (48*len)
         let v = (t.wrapping_sub(base) as u32 % period) as i32;
+        self.step_log.begin(tick);
         if self.last_pos.wrapping_sub(v) > 24 {
             if self.gate_off >= 0 {
+                self.log_off();
                 self.note_off();
                 self.gate_off = -1;
             }
@@ -698,6 +714,7 @@ impl SongDevice for Tb303 {
                 self.slide = false;
             }
             if v >= self.gate_off {
+                self.log_off();
                 self.note_off();
                 self.gate_off = -1;
             }
@@ -729,8 +746,10 @@ impl SongDevice for Tb303 {
             // with the gate open (no accent, no slide); the original reads the bytes after the
             // pattern (OB-27, task-337)
             let s: [u8; 6] = std::array::from_fn(|i| p.get(at + i).copied().unwrap_or(0));
+            self.step_log.played(&s, self.slide);
             self.note_on(s);
         } else {
+            self.log_off();
             self.note_off();
         }
         self.live[LAST_STEP] = step as u8;
@@ -878,6 +897,10 @@ impl ChannelDevice for Tb303 {
 
     fn live_notes_off(&mut self) {
         self.key_all_off();
+    }
+
+    fn step_record(&self) -> StepRecord {
+        self.step_log.record
     }
 
     fn gate(&self) -> Gate {
