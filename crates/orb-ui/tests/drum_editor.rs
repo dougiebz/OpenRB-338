@@ -1110,3 +1110,64 @@ fn the_909_editors_place_is_its_own_in_the_settings_file() {
     let w2 = h2.app.drum_editor_window(M9).unwrap();
     assert_eq!(w2.min, Pos2::new(want[0] as f32, want[1] as f32));
 }
+
+/// This fork's right-click menu (`orb_ui::row_menu`): a right click on a row opens its menu and
+/// no longer toggles the cell under it; the menu's commands write the row with one Undo.
+#[test]
+fn a_right_click_opens_the_row_menu_and_leaves_the_cell() {
+    use orb_ui::row_menu::RowCmd;
+    let mut h = Harness::new();
+    h.open_editor();
+    let empty = h.bytes();
+    let p = h.cell(1, 3);
+    let right = |pressed| Event::PointerButton {
+        pos: p,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.frame(vec![Event::PointerMoved(p)]);
+    h.frame(vec![right(true)]);
+    h.frame(vec![right(false)]);
+    h.frame(vec![]);
+    assert_eq!(h.bytes(), empty, "the right click toggled nothing");
+    assert!(egui::Popup::is_any_open(&h.ctx), "the row's menu is open");
+    egui::Popup::close_all(&h.ctx);
+    // the commands: fill BD on the beat, shift it, clear it; each one Undo
+    let pat = h.app.drum_editor(M).pattern;
+    h.app.row_cmd(
+        ROW,
+        pat,
+        RowCmd::FillLane {
+            column: 1,
+            every: 4,
+            offset: 0,
+        },
+    );
+    h.frame(vec![]);
+    let hits = |b: &[u8]| (0..16).filter(|&s| cell(b, s, 1) != 0).collect::<Vec<_>>();
+    assert_eq!(hits(&h.bytes()), vec![0, 4, 8, 12]);
+    assert_eq!(h.app.undo_name(), Some("Fill Row"));
+    h.app.row_cmd(
+        ROW,
+        pat,
+        RowCmd::ShiftLane {
+            column: 1,
+            right: true,
+        },
+    );
+    h.frame(vec![]);
+    assert_eq!(hits(&h.bytes()), vec![1, 5, 9, 13]);
+    h.app.row_cmd(ROW, pat, RowCmd::ClearLane(1));
+    h.frame(vec![]);
+    assert_eq!(h.bytes(), empty);
+    h.undo();
+    assert_eq!(
+        hits(&h.bytes()),
+        vec![1, 5, 9, 13],
+        "Undo takes back the clear"
+    );
+    h.app.row_cmd(ROW, pat, RowCmd::GenerateLane(1));
+    h.frame(vec![]);
+    assert_eq!(h.app.undo_name(), Some("Generate Row"));
+}

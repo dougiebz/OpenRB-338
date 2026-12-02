@@ -461,7 +461,8 @@ pub(crate) fn grid_press(
 ) -> Option<Press> {
     let r = ui.interact(rect, id, Sense::click_and_drag());
     hover_cell(ui, &r, rect, rows);
-    let down = r.is_pointer_button_down_on();
+    // the primary button only: a right click opens the row's menu (this fork's, `row_menu`)
+    let down = r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
     let first = !*was_down;
     *was_down = down;
     if down {

@@ -523,6 +523,8 @@ pub enum DrumAct {
     },
     /// The mouse went up: the end of a drag.
     Release,
+    /// A command of the grid's right-click menu (this fork's, [`crate::row_menu`]).
+    Row(crate::row_menu::RowCmd),
 }
 
 /// A drag on the grid: the row, the value the first cell took, the last step painted, and
@@ -587,6 +589,8 @@ struct Shown {
     playing: Option<usize>,
     paste: bool,
     labels: [&'static str; DRUMS],
+    /// The right-click menu's information (this fork's, `crate::row_menu`).
+    menu: crate::row_menu::MenuInfo,
 }
 
 impl App {
@@ -788,6 +792,10 @@ impl App {
                 });
             }
             DrumAct::Release => self.drum_editors[m.index()].gesture = None,
+            DrumAct::Row(c) => {
+                let p = self.drum_editors[m.index()].pattern;
+                self.row_cmd(m.row(), p, c);
+            }
         }
     }
 
@@ -824,6 +832,7 @@ impl App {
             // always enabled, as the 303 editor's (the clipboard is read on the click)
             paste: true,
             labels: m.labels(&self.panel),
+            menu: crate::row_menu::MenuInfo::of(self, r),
         };
         let plugin = self.is_plugin();
         let mut acts = Vec::new();
@@ -970,6 +979,14 @@ fn window_ui(ui: &mut Ui, e: &mut DrumEditor, s: &Shown, acts: &mut Vec<DrumAct>
         Some(Press::Release) => acts.push(DrumAct::Release),
         _ => {}
     }
+    let mut menu = None;
+    let target = |p| {
+        frame::cell_at(drums, DRUMS, p).map(|(step, row)| crate::row_menu::Target::Drum {
+            column: row + 1,
+            step,
+        })
+    };
+    crate::row_menu::attach(ui, id, drums, target, &s.menu, &mut menu);
 
     // ---- the divider, then the AC row ----
     let (split, _) = ui.allocate_exact_size(vec2(block_w, SPLIT_H), Sense::hover());
@@ -984,6 +1001,13 @@ fn window_ui(ui: &mut Ui, e: &mut DrumEditor, s: &Shown, acts: &mut Vec<DrumAct>
         }) => acts.push(DrumAct::CellMove { step }),
         Some(Press::Release) => acts.push(DrumAct::Release),
         _ => {}
+    }
+    let target = |p| {
+        frame::cell_at(ac, 1, p).map(|(step, _)| crate::row_menu::Target::Drum { column: AC, step })
+    };
+    crate::row_menu::attach(ui, id, ac, target, &s.menu, &mut menu);
+    if let Some(c) = menu {
+        acts.push(DrumAct::Row(c));
     }
 
     // ---- Shift at the bottom, centered under the step grid ----

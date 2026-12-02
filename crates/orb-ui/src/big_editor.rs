@@ -8,7 +8,10 @@
 //!   its octave); a click on a note makes the step a rest; a drag goes on doing what the first
 //!   click did, step by step. A slide shows as the note joined to the next.
 //! - The 808 and 909: the drum grid of the small editors at full size (11 instruments and AC). On
-//!   the 909 a click cycles off, low, high; a right click puts or takes away a flam.
+//!   the 909 a click cycles off, low, high; Ctrl/Cmd+Alt and a click puts or takes away a flam (the
+//!   original's).
+//! - A right click on any row opens its menu ([`crate::row_menu`]): Generate, Clear or Fill the
+//!   row; Generate, Copy, Paste or Clear the pattern.
 //!
 //! The header holds the bank and pattern buttons, Length, Shuffle, Shift, Transpose (303s),
 //! Clear and Generate (the Generate menu's chosen style). Every change goes through the small
@@ -23,6 +26,7 @@ use crate::drum_editor::{AC, DRUMS, DrumAct, Entry, Machine, cell};
 use crate::editor_frame::STEPS;
 use crate::palette::{AMBER, BG, INK, INK_DIM, SLATE_DARK, SLATE_LINE};
 use crate::pattern_editor::{Act, Flag};
+use crate::row_menu::Target;
 
 /// The window's title.
 pub const TITLE: &str = "Pattern Editor";
@@ -108,6 +112,8 @@ pub enum BigAct {
     },
     /// The mouse went up.
     Release,
+    /// A command of the right-click menu ([`crate::row_menu`]).
+    Menu(crate::row_menu::RowCmd),
     /// Generate a pattern of the Generate menu's style into the row's pattern.
     Generate,
 }
@@ -226,6 +232,10 @@ impl App {
                         None => self.editor_act(r, Act::Release),
                     }
                 }
+            }
+            BigAct::Menu(c) => {
+                let p = self.panel.rows[r].pattern;
+                self.row_cmd(r, p, c);
             }
             BigAct::Generate => {
                 let p = self.panel.rows[r].pattern;
@@ -579,6 +589,25 @@ impl App {
             acts.push(BigAct::Release);
         }
         self.big_editor.was_down = down;
+        let info = crate::row_menu::MenuInfo::of(self, r);
+        let mut menu = None;
+        let target = |p: Pos2| {
+            if roll.contains(p) {
+                Some(Target::Notes)
+            } else if flags.contains(p) {
+                Some(Target::Flag(if p.y < flags.top() + row_h {
+                    Flag::Accent
+                } else {
+                    Flag::Slide
+                }))
+            } else {
+                None
+            }
+        };
+        crate::row_menu::attach(ui, resp.id, rect, target, &info, &mut menu);
+        if let Some(c) = menu {
+            acts.push(BigAct::Menu(c));
+        }
         if let Some(p) = resp.hover_pos()
             && roll.contains(p)
         {
@@ -651,11 +680,9 @@ impl App {
         if let Some(p) = pos {
             if down && !self.big_editor.was_down {
                 if let Some((step, column)) = at(p) {
-                    acts.push(BigAct::CellDown {
-                        column,
-                        step,
-                        flam: false,
-                    });
+                    // Ctrl/Cmd+Alt: a flam, as the original's 909 pattern view
+                    let flam = ui.input(|i| i.modifiers.command && i.modifiers.alt);
+                    acts.push(BigAct::CellDown { column, step, flam });
                 }
             } else if down && self.big_editor.was_down {
                 let s = ((p.x - grid_x) / col_w).floor().clamp(0.0, 15.0) as usize;
@@ -666,16 +693,12 @@ impl App {
             acts.push(BigAct::Release);
         }
         self.big_editor.was_down = down;
-        if resp.secondary_clicked()
-            && m == Machine::Tr909
-            && let Some((step, column)) = pos.and_then(at)
-        {
-            acts.push(BigAct::CellDown {
-                column,
-                step,
-                flam: true,
-            });
-            acts.push(BigAct::Release);
+        let info = crate::row_menu::MenuInfo::of(self, m.row());
+        let mut menu = None;
+        let target = |p: Pos2| at(p).map(|(step, column)| Target::Drum { column, step });
+        crate::row_menu::attach(ui, resp.id, rect, target, &info, &mut menu);
+        if let Some(c) = menu {
+            acts.push(BigAct::Menu(c));
         }
     }
 }
