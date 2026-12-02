@@ -249,8 +249,11 @@ pub struct App {
     pub title: String,
     /// The computer keys that are down (`controller`).
     pub(crate) holds: Vec<crate::controller::Hold>,
-    /// The look of the main window's panel (task-266): the modern skin unless set.
+    /// The look of the main window's panel (task-266): the theme's skin unless set.
     skin: Arc<dyn Skin>,
+    /// The SVG skin of the last theme that is not Classic (Modern or Photo): the one a
+    /// crossfade with the classic skin draws under it (task-268).
+    vector: Arc<crate::skin::svg::SvgSkin>,
     /// The crossfade between the skins in progress (task-268) and the classic overlay's alpha
     /// of the last frame (1 with the classic skin alone, 0 with the modern one alone).
     fade: Option<crate::skin::fade::Fade>,
@@ -368,6 +371,7 @@ impl App {
             title: String::new(),
             holds: Vec::new(),
             skin: crate::skin::svg::modern(),
+            vector: crate::skin::svg::modern(),
             fade: None,
             overlay_alpha: 0.0,
             splash_in_frame: None,
@@ -408,9 +412,9 @@ impl App {
         self.skin = skin;
     }
 
-    /// View > Classic / Modern (task-267): draws the main window's panel with the modern or the
-    /// classic skin from the next frame on and saves the choice in the UI settings. Nothing in
-    /// a plugin's editor, which has the modern skin only.
+    /// View > Classic / Modern / Photo (task-267): draws the main window's panel with the
+    /// classic, the modern or the photo skin from the next frame on and saves the choice in the
+    /// UI settings. Nothing in a plugin's editor, which has the photo skin only.
     pub fn set_theme(&mut self, theme: crate::settings::Theme) {
         if self.is_plugin() {
             return;
@@ -421,15 +425,17 @@ impl App {
             self.fail(e);
         }
         // the input goes to the target skin from now on; the classic skin stays until the fade
-        // to the modern one is over (`show`)
-        if theme == crate::settings::Theme::Modern {
-            self.skin = crate::skin::svg::modern();
+        // to the modern or photo one is over (`show`)
+        let classic = theme == crate::settings::Theme::Classic;
+        if !classic {
+            self.vector = crate::skin::svg::of_theme(theme);
+            self.skin = self.vector.clone();
         }
         self.apply_theme();
         if changed && self.classic.is_some() {
-            let to = f32::from(theme == crate::settings::Theme::Classic);
+            let to = f32::from(classic);
             self.fade = Some(crate::skin::fade::Fade::new(self.overlay_alpha, to));
-        } else if theme == crate::settings::Theme::Modern {
+        } else if !classic {
             self.classic = None;
         }
     }
@@ -449,11 +455,11 @@ impl App {
         self.fade.map(|_| self.overlay_alpha)
     }
 
-    /// The theme the main window shows: the settings' in the standalone app, Modern in a
+    /// The theme the main window shows: the settings' in the standalone app, Photo in a
     /// plugin's editor.
     pub fn theme(&self) -> crate::settings::Theme {
         if self.is_plugin() {
-            crate::settings::Theme::Modern
+            crate::settings::Theme::Photo
         } else {
             self.settings.theme
         }
@@ -461,10 +467,23 @@ impl App {
 
     /// With the classic theme, the classic skin of the current kit: made when the kit changed
     /// (no mod: the built-in kit's bitmaps; a mod's set that cannot be used is reported once
-    /// and the built-in bitmaps are drawn). The modern theme leaves the skin alone (a test may
-    /// have set its own).
+    /// and the built-in bitmaps are drawn). The modern and photo themes put their SVG skin in
+    /// place of the other one (settings loaded after the app was made); a skin of another kind
+    /// is left alone (a test may have set its own).
     fn apply_theme(&mut self) {
-        if self.theme() != crate::settings::Theme::Classic {
+        let theme = self.theme();
+        if theme != crate::settings::Theme::Classic {
+            let want = crate::skin::svg::of_theme(theme);
+            let is = |s: &Arc<crate::skin::svg::SvgSkin>| {
+                std::ptr::addr_eq(Arc::as_ptr(&self.skin), Arc::as_ptr(s))
+            };
+            if self.fade.is_none()
+                && !is(&want)
+                && (is(&crate::skin::svg::modern()) || is(&crate::skin::svg::photo()))
+            {
+                self.skin = want.clone();
+            }
+            self.vector = want;
             return;
         }
         let kit = self.doc.kit.clone();
@@ -1089,6 +1108,40 @@ fn first_frame_id() -> egui::Id {
     egui::Id::unique("orb-ui first frame")
 }
 
+/// The textures of the photo skin's photographs ([`art::photo_image`]), one per part name
+/// whatever the size it is drawn at, kept in the context's memory.
+#[derive(Clone, Default)]
+struct PhotoTextures(std::collections::HashMap<String, egui::TextureHandle>);
+
+/// The texture of the photograph `png` of the part `name`; None when it does not decode.
+fn photo_texture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<egui::load::SizedTexture> {
+    let id = egui::Id::unique("orb-ui photo textures");
+    let known = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<PhotoTextures>(id)
+            .0
+            .get(name)
+            .cloned()
+    });
+    let handle = match known {
+        Some(handle) => handle,
+        None => {
+            let photo = art::photo_image(name, png)?;
+            let handle = ctx.load_texture(
+                format!("photo/{name}"),
+                egui::ImageData::Color(photo),
+                egui::TextureOptions::LINEAR,
+            );
+            ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<PhotoTextures>(id)
+                    .0
+                    .insert(name.to_string(), handle.clone())
+            });
+            handle
+        }
+    };
+    Some(egui::load::SizedTexture::from_handle(&handle))
+}
+
 /// The part `name` of `set` painted into `rect` (the control's rectangle; the art reaches its
 /// bleed beyond it), turned by `rot` (radians, pivot in the rectangle's fractions) and
 /// multiplied by `tint`.
@@ -1106,6 +1159,21 @@ pub fn paint_part_in(
         missing_part(name);
         return;
     };
+    // The photo skin: a photograph stands in for the SVG and fills the control's rectangle
+    // exactly (no bleed), so nothing moves; the pivot is the rectangle's.
+    if let Some(texture) = set
+        .photo_png(name)
+        .and_then(|png| photo_texture(ui.ctx(), name, png))
+    {
+        let mut image = Image::from_texture(texture)
+            .fit_to_exact_size(rect.size())
+            .tint(tint);
+        if let Some((angle, origin)) = rot {
+            image = image.rotate(angle, origin);
+        }
+        image.paint_at(ui, rect);
+        return;
+    }
     // `rect` is the control's rectangle; the art reaches `bleed` panel pixels beyond it.
     let k = rect.width() / part.w.max(f32::EPSILON);
     let art = rect.expand(part.bleed * k);
@@ -1330,11 +1398,11 @@ impl App {
                 splash: splash.as_ref(),
             };
             if let Some((alpha, classic)) = &fading {
-                // The crossfade (task-268): the modern skin, then the classic image over it.
-                // Both are live; the desk and the shadows above are the target skin's.
-                let modern = crate::skin::svg::modern();
-                let mview = View::fit_size(area, ppp, modern.layout().size);
-                modern.paint(ui, &mview, &frame);
+                // The crossfade (task-268): the modern or photo skin, then the classic image
+                // over it. Both are live; the desk and the shadows above are the target skin's.
+                let vector = self.vector.clone();
+                let mview = View::fit_size(area, ppp, vector.layout().size);
+                vector.paint(ui, &mview, &frame);
                 let cview = View::fit_size(area, ppp, classic.layout().size);
                 classic.paint_over(ui, &cview, &frame, *alpha);
                 ui.ctx().request_repaint();

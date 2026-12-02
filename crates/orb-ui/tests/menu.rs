@@ -1043,7 +1043,7 @@ fn click_edit_item(h: &mut Harness, text: &str) {
 }
 
 /// Task-267 (the user's review, 2026-11-21): the View menu sits between Edit and Mods and holds
-/// the two theme radio items, Classic and Modern, directly: no Themes submenu.
+/// the theme radio items, Classic, Modern and Photo, directly: no Themes submenu.
 #[test]
 fn the_view_menu_has_classic_and_modern_directly() {
     let mut h = Harness::with_menu();
@@ -1052,6 +1052,7 @@ fn the_view_menu_has_classic_and_modern_directly() {
     let (mods, _) = open_menu_with(&mut h, "Refresh List");
     assert!(edit < view && view < mods, "{edit} {view} {mods}");
     assert!(shapes.contains("\"Modern\""), "{shapes}");
+    assert!(shapes.contains("\"Photo\""), "{shapes}");
     assert!(!shapes.contains("Themes"), "{shapes}");
 }
 

@@ -1294,8 +1294,8 @@ starts with it open. The panel takes no key or click while a browser is open. Th
   place, the Mods menu's folder). "Use as songs/mods folder" in the dialog sets those to the
   folder shown. The last 8 folders a file was chosen in are the recent folders. All of it is a
   TOML file (task-107) of `songs_dir`, `mods_dir`, `last_song_dir`, `last_mod_dir`, `recent`
-  (an array), `startup_sound` and `theme` (`"modern"`, the default, or `"classic"`: View >
-  Classic / Modern, section 21; another value is skipped; the removed Theme Viewer's
+  (an array), `startup_sound` and `theme` (`"photo"`, the default, `"modern"` or `"classic"`:
+  View > Classic / Modern / Photo, sections 21 and 22; another value is skipped; the removed Theme Viewer's
   `theme_viewer_filter` of an older file is ignored and dropped at the next save, task-267),
   the pattern editors' places `pattern_editor_303_1_pos`, `pattern_editor_303_2_pos`,
   `pattern_editor_808_pos` and `pattern_editor_909_pos` (sections 23 to 25), the audio output keys `audio_driver`,
@@ -2433,13 +2433,24 @@ with moved, doubled, missing and unknown controls and its own knob, fader, strip
 geometry, and a second SVG skin of a dummy part set and table in half the panel's units,
 through the same controller and renderer.
 
-**The plugin.** The plugin's editor runs the modern skin. Its own parts over the panel (the
+**The photo skin** (`skin::svg::photo`, the default theme: View > Photo) is the modern skin's
+table and part set with photographs standing in for some of the parts: `assets/skin/<part>.png`
+(132 of them: the section plates, the wood, the keys, buttons, LEDs, switches, knob bodies and
+the fader handle; transparent images for the wordmark's pieces and the two foregrounds, whose
+art is in the plates), embedded by `build.rs` (`PHOTOS`, `art::PartSet::photo`). A photograph
+fills its control's rectangle exactly (no bleed), so no control moves; a part without one (the
+knob pointers but the 909's, the digits, the meters, the fader tracks, the selection marks, the
+plugin's transport plate `bg_transport_plugin`) is drawn from its SVG. Photographs over 2048
+pixels a side are scaled down (egui's smallest texture limit). The set is apart from the art
+generator's: its tests check that each photograph names a part and decodes.
+
+**The plugin.** The plugin's editor runs the photo skin. Its own parts over the panel (the
 Sync and MIDI LEDs, the Bar display, the mode selector, the format's logo, the resize grip;
 section 20) are the plugin's overlay in `embed.rs`, drawn from the embedded part set after the
 skin: they are plugin chrome, not part of a skin, as the plugin has no other skin (task-267).
 The About window's wordmark is drawn from the embedded set too.
 
-**The crossfade between the skins (task-268).** View > Classic / Modern fades the panel
+**The crossfade between the skins (task-268).** View > Classic / Modern / Photo fades the panel
 instead of cutting. The user chose the plain crossfade (2026-11-21) from preview videos of
 three variants (pixelate and fade, pixelate then fade, fade only).
 - The classic skin is one opaque texture, so the fade draws the modern skin as usual and the

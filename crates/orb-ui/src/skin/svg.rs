@@ -17,6 +17,10 @@
 //! - the wordmark (`logo`) animates when the set has its pieces (`logo_anim`).
 //!
 //! The colors the renderer draws itself (the mod window's name) are the table's too.
+//!
+//! The photo skin ([`photo`]) is the modern table drawn with a set that has photographs for
+//! some of its parts (`assets/skin`): a part with a photograph is drawn from it, the others
+//! from their SVG.
 
 use std::sync::{Arc, OnceLock};
 
@@ -292,9 +296,49 @@ pub fn modern() -> Arc<SvgSkin> {
     .clone()
 }
 
+/// The photo skin: the modern skin's table (`assets/ui/layout.tsv`) and parts, with the
+/// photographs of `assets/skin` standing in for the parts they name ([`PartSet::photo`]).
+pub fn photo() -> Arc<SvgSkin> {
+    static SKIN: OnceLock<Arc<SvgSkin>> = OnceLock::new();
+    SKIN.get_or_init(|| {
+        let skin = SvgSkin::new(crate::layout::LAYOUT_TSV, PartSet::photo().clone());
+        Arc::new(skin.expect("the photo skin's layout.tsv"))
+    })
+    .clone()
+}
+
+/// The SVG skin of a theme: the photo skin for Photo, else the modern one (Classic is no SVG
+/// skin; its crossfade draws the modern one under it).
+pub fn of_theme(theme: crate::settings::Theme) -> Arc<SvgSkin> {
+    match theme {
+        crate::settings::Theme::Photo => photo(),
+        _ => modern(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The photo skin has the modern one's layout; its set draws photographs, the modern's
+    /// none.
+    #[test]
+    fn the_photo_skin_is_the_modern_layout_with_photographs() {
+        let (m, p) = (modern(), photo());
+        let ids = |s: &SvgSkin| -> Vec<(String, [f32; 4])> {
+            s.layout()
+                .controls
+                .iter()
+                .map(|c| (c.id.clone(), [c.x, c.y, c.w, c.h]))
+                .collect()
+        };
+        assert_eq!(ids(&m), ids(&p));
+        assert_eq!(m.layout().size, p.layout().size);
+        assert!(p.parts().photo_png("bg_tr808").is_some());
+        assert!(m.parts().photo_png("bg_tr808").is_none());
+        assert!(Arc::ptr_eq(&of_theme(crate::settings::Theme::Photo), &p));
+        assert!(Arc::ptr_eq(&of_theme(crate::settings::Theme::Modern), &m));
+    }
 
     /// Every part the modern table names is in the embedded set.
     #[test]
