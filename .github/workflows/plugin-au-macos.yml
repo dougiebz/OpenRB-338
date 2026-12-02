@@ -22,10 +22,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            target: aarch64-apple-darwin
+          # One universal build (Intel + Apple silicon) on the Intel runner: GitHub's arm64
+          # macOS runners were not acquired within 15 minutes in most runs (capacity), which
+          # cancelled the Apple silicon job. auval here checks the x86_64 slice.
           - os: macos-15-intel
-            target: x86_64-apple-darwin
+            target: universal
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
