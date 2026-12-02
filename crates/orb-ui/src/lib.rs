@@ -32,6 +32,7 @@ pub mod info;
 pub mod key_help;
 pub mod keys;
 pub mod layout;
+pub mod library;
 pub mod link;
 pub mod logo_anim;
 pub mod menu;

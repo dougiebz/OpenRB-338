@@ -443,6 +443,8 @@ impl NiceEguiApp for EditorApp {
             // Edit > Paste Pattern reads the system clipboard directly (task-287; the tests
             // build the app with `editor_app*`, which keep a memory clipboard)
             app.clipboard = orb_ui::clipboard::Clipboard::System;
+            // this fork's pattern library: its start-up check and first-start scan
+            app.lib.auto = true;
             // the logo animation only for a new instance (task-219)
             if self.params.take_intro() {
                 app.enable_logo_anim();

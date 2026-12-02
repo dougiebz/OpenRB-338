@@ -339,6 +339,9 @@ fn main() -> eframe::Result {
             app.menu = true;
             app.enable_logo_anim();
             app.settings = settings;
+            // this fork's pattern library: its start-up check and first-start scan (not in the
+            // demo or a screenshot)
+            app.lib.auto = !demo && !app.takes_screenshot();
             if let Some(n) = start_notes.pop() {
                 app.status = Some(n);
             }
