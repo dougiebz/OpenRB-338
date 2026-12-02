@@ -239,6 +239,8 @@ struct Engine {
     /// The engine frames from a block's first frame to the host frame where it plays: 64 at
     /// 44.1 kHz, the resampler's delay otherwise ([`crate::midi_out`]'s timing).
     delay: u64,
+    /// The Panic requests seen ([`Shared::panics`]).
+    panics: u32,
 }
 
 impl Engine {
@@ -639,20 +641,29 @@ impl Engine {
 
 impl Blocks for Engine {
     /// One engine call: the UI side's queued commands, the mode and the preview, the host
-    /// sync, then the block.
+    /// sync, a Panic the editor asked for, then the block.
     fn next_block(&mut self) -> BlockOut<'_> {
         self.audio.drain();
         self.modes();
         self.sync();
+        // the block's host frame (the MIDI output, task-332)
+        let at = (self.blocks * BLOCK as u64 + self.delay) * self.rate as u64;
+        let at = at.div_ceil(ENGINE_RATE as u64);
+        // this fork's Panic: note mode's held notes, every sound and the MIDI output's notes
+        // end before this block; the transport, the song and the controls stay
+        let panics = self.shared.panics();
+        if panics != self.panics {
+            self.panics = panics;
+            self.send(Command::Panic);
+            self.midi.panic(at);
+        }
         // task-300: Options > Output Routing, read before each block as the mode is
         self.audio
             .set_routing(OutputRouting::from_bits(self.shared.routing_bits()));
         self.audio.render_call();
         // the block's notes, at the host frame where its first frame plays (the MIDI output,
         // task-332: it reads the engine, the audio does not depend on it)
-        let at = (self.blocks * BLOCK as u64 + self.delay) * self.rate as u64;
-        self.midi
-            .block(&self.audio, at.div_ceil(ENGINE_RATE as u64));
+        self.midi.block(&self.audio, at);
         self.blocks += 1;
         self.mapping.follow(self.audio.last_snapshot());
         BlockOut {
@@ -747,6 +758,7 @@ impl Core {
         };
         let mut mapping = StandardMapping::new();
         mapping.channel = shared.remote_channel();
+        let panics = shared.panics();
         Core {
             engine: Engine {
                 audio,
@@ -773,6 +785,7 @@ impl Core {
                 mapping,
                 actions: Vec::with_capacity(ACTIONS),
                 shared,
+                panics,
                 midi,
                 delay,
             },

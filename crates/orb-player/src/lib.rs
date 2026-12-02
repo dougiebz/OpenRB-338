@@ -201,6 +201,13 @@ pub enum Command {
     /// all-notes-off, all-sound-off and the host's stop (task-258; [`Engine::live_notes_off`],
     /// ignored while the song plays). Not a message of the original's.
     NotesOff(Device),
+    /// This fork's Panic (the menu bar's Panic, Ctrl/Cmd+Period): every note held in note mode
+    /// is let go on the four devices ([`Command::NotesOff`]'s path), and every sound stops at
+    /// once ([`Engine::panic`]: all sound off, the delay's tail and the PCF's ring included),
+    /// on the current song and a pending one; the preview player stops. The transport, the
+    /// position, the song and the controls are untouched: a playing song plays its next steps.
+    /// Not a message of the original's.
+    Panic,
     /// The pattern gate of a 303, the 808 or the 909 at the current tick: the plugin's Gate
     /// Pattern Mode (task-218; [`Engine::set_gate`]). Not a message of the original's.
     Gate { device: Device, gate: Gate },
@@ -904,6 +911,21 @@ impl Audio {
                 velocity,
             } => self.target().live_note(device, note, velocity),
             Command::NotesOff(device) => self.target().live_notes_off(device),
+            Command::Panic => {
+                let songs = std::iter::once(&mut *self.current).chain(self.pending.as_deref_mut());
+                for e in songs {
+                    for d in [
+                        Device::Tb303_1,
+                        Device::Tb303_2,
+                        Device::Tr808,
+                        Device::Tr909,
+                    ] {
+                        e.live_notes_off(d);
+                    }
+                    e.panic();
+                }
+                self.preview_on = false;
+            }
             Command::Gate { device, gate } => self.target().set_gate(device, gate),
             Command::SongMode(on) => self.target().set_song_mode(on as u8),
             Command::Record(on) => self.target().set_record(on as u8),

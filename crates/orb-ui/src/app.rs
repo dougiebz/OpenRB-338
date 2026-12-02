@@ -1323,7 +1323,10 @@ impl App {
         } else if self.browser.is_none() && !self.asking() && !self.error_open() {
             // a shortcut does what its menu item does (the web's File > Open is the browser's
             // picker, task-172)
-            if shortcuts::consume(ui, &shortcuts::NEW) {
+            if shortcuts::consume(ui, &shortcuts::PANIC) {
+                // this fork's Panic, also while a text field has the focus
+                self.command(Cmd::Panic);
+            } else if shortcuts::consume(ui, &shortcuts::NEW) {
                 self.command(Cmd::New);
             } else if shortcuts::consume(ui, &shortcuts::OPEN_COLLECTION) {
                 // the web's File > Open from Collection... (task-324); natively nothing, but the

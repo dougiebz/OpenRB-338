@@ -1374,6 +1374,25 @@ the window, `App::menu`; the headless panel tests run without it) and the comman
 The Help menu is last in the bar. Its items are the list `HELP_ITEMS` in `menu.rs`, so a new item
 is one more entry.
 
+**Panic (this fork's addition, not upstream's and not the original's).** At the right end of the
+menu bar, in the standalone app and the plugin's editor, a button "Panic" (white bold text on a red
+fill, `menu.rs` `panic_button`, `Cmd::Panic`): not a menu, one click runs it. The hover text says
+what it does, with the shortcut in the standalone app: Ctrl+Period (Cmd+Period on macOS,
+`shortcuts::PANIC`), taken before the other keys, also while a text field has the focus; the plain
+Period stays the 303 pitch key of section 10. Help > Keyboard Shortcuts lists it under "Menu
+shortcuts". It sends `orb_player::Command::Panic` (`App::panic`): every note held in note mode is let
+go on the four sections (`Command::NotesOff`'s path, task-258), and every sound stops at once, an
+"all sound off" (`Engine::panic`: the 303s' gates close and their amp, envelopes and filter state go
+to 0; the 808's and 909's voices end; the delay's line is refilled, so its tail stops; the PCF's
+filter state goes to 0; the send bus and the output's leftover samples are cleared); the preview
+player stops. It does not stop or move the transport and does not touch the song, the patterns, the
+controls or the mode: a playing song plays its next steps as before (within one int16 step of the
+same song without the Panic: state the Panic zeroed is otherwise held at the denormal guards'
+level). The status line says "Panic: every note and sound stopped". In the plugin the process side
+runs it, and its MIDI output also ends its notes (`docs/plugin.md` section 16). Nothing without a
+song link (the demo panel). The engine's own paths never call it, so nothing renders differently
+without a Panic (`corpus_golden`).
+
 - **Options > Audio Output (task-191).** `crates/orb-ui/src/audio_window.rs`, over
   `orb_player::control::Controller`. A centered, closable window (Escape closes it) with four
   drop-down lists, then a read-only "In use" block:
@@ -2119,6 +2138,8 @@ The VST3 plugin (`docs/plugin.md` section 10) shows this panel, drawn by the sam
   menu: the editor has the modern skin only (section 21, task-267). Options has no keyboard modes
   and no Audio Output, but Output Routing... (task-300, section 18's table); Help no Keyboard
   Shortcuts.
+- **Panic** (this fork's addition, section 18): the same button at the right end of the menu bar,
+  without the shortcut (below); the hover text names none.
 - **No keyboard** (section 10 does not apply): the plugin's editor acts on no key and shows no
   shortcut; every key goes on to the host (decided by the user, 2026-11-16). The mouse
   gestures of section 2 are the same.

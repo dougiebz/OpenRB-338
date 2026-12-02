@@ -815,6 +815,21 @@ impl SongDevice for Tb303 {
         self.held_len = 0;
     }
 
+    /// Not in the original (this fork's Panic): slot 6, then the amp, the envelopes, the
+    /// filter's state and its gain ramp to 0, so the release does not ring. The patterns, the
+    /// pattern position, the pitch and the parameters are kept.
+    fn sound_off(&mut self) {
+        self.silence();
+        self.amp = 0.0;
+        self.env = 0.0;
+        self.acc_env = 0.0;
+        self.y1 = 0.0;
+        self.y2 = 0.0;
+        self.s = 0.0;
+        self.o = 0.0;
+        self.coefs[2] = 0.0;
+    }
+
     /// Slot 9, 0x10026B60: entering song mode saves the live block into the pattern-mode copy,
     /// leaving it restores it.
     fn set_song_mode(&mut self, on: bool) {

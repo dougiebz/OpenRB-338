@@ -42,6 +42,9 @@ pub const PATTERN_EDITOR: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CO
 pub const KEYS_SYNTH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 /// "Select Patterns from Keyboard".
 pub const KEYS_PATTERNS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
+/// The menu bar's Panic (this fork's addition): Ctrl/Cmd+Period, the usual "stop" key. The
+/// plain Period stays the 303's pitch key in Program Synth mode.
+pub const PANIC: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Period);
 /// The file browser's path field.
 pub const EDIT_PATH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
 
@@ -92,9 +95,10 @@ mod tests {
             KEYS_SYNTH,
             KEYS_PATTERNS,
             EDIT_PATH,
+            PANIC,
         ];
         let keys = [
-            "N", "O", "S", "I", "Z", "X", "C", "V", "D", "E", "F", "G", "L",
+            "N", "O", "S", "I", "Z", "X", "C", "V", "D", "E", "F", "G", "L", "Period",
         ];
         for (sc, k) in all.iter().zip(keys) {
             assert_eq!(text_for(sc, true), format!("Cmd+{k}"));

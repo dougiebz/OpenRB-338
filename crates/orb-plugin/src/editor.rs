@@ -1074,6 +1074,11 @@ impl Port for PluginPort {
             | Command::StepField { .. }
             | Command::Step { .. } => p.edit(c),
             Command::Vintage(on) => p.set_vintage(on),
+            // this fork's Panic: the process side runs it ([`OrbParams::panic`])
+            Command::Panic => {
+                p.panic();
+                Ok(())
+            }
             Command::Preview(_) | Command::PreviewStop => p.preview(c),
             c => match params::of_command(&c) {
                 // in the preview a control goes to the preview set, not to the host

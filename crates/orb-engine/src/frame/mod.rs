@@ -204,6 +204,13 @@ pub trait SongDevice: Send {
     /// Slot 6: note-off and silence (song switch, `sub_10013D40`). The delay's slot 6
     /// (0x100100E0) clears the process-global delay buffer only.
     fn silence(&mut self) {}
+    /// Not a slot, not in the original (this fork's Panic, [`Engine::panic`]): every sound of
+    /// the device stops now, ringing state included. Slot 6 by default (the 808's and 909's
+    /// voices go inactive, the delay's line is refilled); the 303 and the PCF also clear their
+    /// filter and envelope state. Never called by the original's paths.
+    fn sound_off(&mut self) {
+        self.silence();
+    }
     /// Slot 9: the song mode changed (`sub_10013FB0`).
     fn set_song_mode(&mut self, _on: bool) {}
     /// Slot 10 with the device's data `sub` (song msg 41): the parameter and pattern block of
@@ -2082,6 +2089,19 @@ impl Engine {
     /// (`Engine::device_param` and its siblings in [`edit`]); this does not.
     pub fn set_param(&mut self, d: song::Device, ctrl: u8, value: u8) {
         self.frame.devices.device_mut(d).set_param(ctrl, value);
+    }
+
+    /// Not in the original (this fork's Panic): all sound off, on demand only. Every device's
+    /// [`SongDevice::sound_off`] (the 303s' notes and their amp, envelope and filter state, the
+    /// 808's and 909's voices, the delay line, the PCF's filter state), the send bus to the
+    /// guard and the output's leftover samples to 0. The transport, the position, the
+    /// patterns, the parameters, the mixer's gains and the mode are kept: a playing song plays
+    /// its next steps as before.
+    pub fn panic(&mut self) {
+        let f = &mut self.frame;
+        f.devices.for_each(|d| d.sound_off());
+        f.state.send = [GUARD; BLOCK];
+        self.output.leftover = [[0.0; BLOCK]; 2];
     }
 
     /// Song msg 33, `sub_10014140`: the master's current gain and peaks to 0, the send buses to
