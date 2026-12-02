@@ -439,6 +439,8 @@ pub(crate) struct Plugin {
     asked: Option<Vec2>,
     /// Whether the first frame's look at the window's shape was taken ([`App::plugin_refit`]).
     fitted: bool,
+    /// This fork's: the exact fit last asked for after a host resize ([`App::plugin_snap`]).
+    snap_asked: Option<Vec2>,
 }
 
 impl App {
@@ -461,6 +463,7 @@ impl App {
             leds: (false, false),
             position: None,
             asked: None,
+            snap_asked: None,
             fitted: false,
         });
         // the song is the plugin's: no startup sound when the editor opens
@@ -619,7 +622,38 @@ impl App {
         }
         ui.ctx().request_repaint_after(POLL);
         self.plugin_refit(ui);
+        self.plugin_snap(ui);
         self.resize_corner(ui, view);
+    }
+
+    /// This fork's: no letterbox in a plugin's window. When the host's own resize (its window
+    /// corner, not the panel's grip) has settled on a size that is not the panel's exact fit,
+    /// the host is asked once for the fit at the scale the panel took (the side that is too
+    /// large shrinks). The 16-point desk at the sides ([`MARGIN_X`]) stays: it keeps the panel's
+    /// grip clear of the host's.
+    pub(crate) fn plugin_snap(&mut self, ui: &Ui) {
+        let to = self.skin().layout().size;
+        let win = ui.ctx().content_rect();
+        let now = ui.input(|i| i.time);
+        let settled = now >= self.resize_until + 0.05;
+        let Some(p) = &mut self.plugin else {
+            return;
+        };
+        if !settled || p.grab.is_some() || self.refit_from.is_some() {
+            return;
+        }
+        let area = panel_area(win);
+        let k = (area.width() / to.x).min(area.height() / to.y).max(0.01);
+        let want = fit_at(to, k);
+        let have = win.size();
+        if (want - have).abs().max_elem() < 2.0 || p.snap_asked == Some(want) {
+            return;
+        }
+        p.snap_asked = Some(want);
+        if p.embed.request_size(want).is_none() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+        }
     }
 
     /// After the View menu changed the skin (this fork's Photo / ReBorn): the host is asked for
