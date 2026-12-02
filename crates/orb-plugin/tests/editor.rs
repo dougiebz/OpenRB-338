@@ -2216,3 +2216,22 @@ fn a_letterboxed_plugin_window_asks_for_the_exact_fit() {
     let want = fit_at(orb_ui::embed::PANEL, 1.0);
     assert_eq!(asked, vec![want], "the fit, once");
 }
+
+/// This fork's: the plugin's editor has File > Save and Save As; the file it writes is the
+/// plugin's song (loaded into a new instance, its patterns are the same).
+#[test]
+fn the_plugin_saves_its_song_to_an_rbs_file() {
+    let mut h = Harness::new(with("full_mix"));
+    h.frame(vec![]);
+    h.open_menu_with("Save As...");
+    let texts = h.texts.join("|");
+    assert!(texts.contains("Save As..."), "{texts}");
+    egui::Popup::close_all(&h.ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saved.rbs");
+    h.app.save_to(&path);
+    let bytes = std::fs::read(&path).expect("the file is written");
+    let fresh = OrbParams::new();
+    fresh.load_song(bytes).expect("it loads");
+    assert_eq!(fresh.main().doc.patterns, h.params.main().doc.patterns);
+}

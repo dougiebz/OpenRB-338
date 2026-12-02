@@ -1343,16 +1343,12 @@ impl App {
             self.web_load_then(p, crate::web::Picked::Command(cmd));
             return;
         }
-        // a plugin's editor has no Save, Save As, Export or keyboard (task-201)
+        // a plugin's editor has no Export or keyboard (task-201); Save and Save As it has in
+        // this fork (the plugin's song to an .rbs file)
         if self.is_plugin()
             && matches!(
                 cmd,
-                Cmd::Save
-                    | Cmd::SaveAs
-                    | Cmd::Export
-                    | Cmd::KeyHelp
-                    | Cmd::AudioOutput
-                    | Cmd::SetKeyMode(_)
+                Cmd::Export | Cmd::KeyHelp | Cmd::AudioOutput | Cmd::SetKeyMode(_)
             )
         {
             return;
@@ -2481,10 +2477,11 @@ impl App {
             {
                 *cmd = Some(Cmd::OpenRandom);
             }
-            if !plugin && item(ui, "Save", key(&shortcuts::SAVE)) {
+            // in a plugin's editor too (this fork's): the plugin's song to an .rbs file
+            if item(ui, "Save", key(&shortcuts::SAVE)) {
                 *cmd = Some(Cmd::Save);
             }
-            if !plugin && item(ui, "Save As...", None) {
+            if item(ui, "Save As...", None) {
                 *cmd = Some(Cmd::SaveAs);
             }
             // Ctrl/Cmd+I (task-310); disabled without a song, which a plugin always has
