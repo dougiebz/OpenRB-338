@@ -547,13 +547,21 @@ pub(crate) fn dimmed(c: Color32, dim: bool) -> Color32 {
     if dim { c.gamma_multiply(0.4) } else { c }
 }
 
-/// A divider line across `rect`'s middle, from its left to `right`.
-pub(crate) fn divider(painter: &egui::Painter, rect: Rect, right: f32) {
+/// The divider line across `rect`'s middle, from its left to `right`, above a block of control
+/// lanes: this fork's, in their violet and 2 points thick (upstream's was a 1-point slate line).
+pub(crate) fn control_divider(painter: &egui::Painter, rect: Rect, right: f32) {
     let y = rect.center().y;
     painter.line_segment(
         [pos2(rect.left(), y), pos2(right, y)],
-        Stroke::new(1.0, SLATE_LINE),
+        Stroke::new(2.0, crate::palette::CONTROL_EDGE),
     );
+}
+
+/// This fork's: the violet bar at the left edge of a control lane's label, `rect` the lane's
+/// whole row (label and cells).
+pub(crate) fn control_edge(painter: &egui::Painter, rect: Rect) {
+    let bar = Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
+    painter.rect_filled(bar, 0.0, crate::palette::CONTROL_EDGE);
 }
 
 /// `bytes`, a pattern whose steps are `step_len` bytes from byte 2, with the steps rotated by

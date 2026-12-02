@@ -511,11 +511,19 @@ impl App {
                 for (i, f) in Flag::ALL.into_iter().enumerate() {
                     let y = flags.top() + i as f32 * rh;
                     let band = Rect::from_min_size(pos2(left, y), vec2(width, rh));
+                    // this fork: the control lanes in violet, apart from the note lanes
                     ui.painter().rect_filled(
                         band,
                         0.0,
-                        if i % 2 == 0 { ROW_LIGHT } else { ROW_DARK },
+                        if i % 2 == 0 {
+                            crate::palette::CONTROL_ROW_DIM
+                        } else {
+                            crate::palette::CONTROL_ROW_DIM_ALT
+                        },
                     );
+                    let edge = Rect::from_min_size(band.min, vec2(1.5 * s, rh));
+                    ui.painter()
+                        .rect_filled(edge, 0.0, crate::palette::CONTROL_EDGE);
                     let label = match f {
                         Flag::Up => "UP",
                         Flag::Down => "DOWN",
@@ -620,7 +628,12 @@ impl App {
                         PRINT,
                     );
                 }
-                ui.painter().rect_filled(ac, 0.0, ROW_LIGHT);
+                // this fork: the AC row is a control lane, in violet
+                ui.painter()
+                    .rect_filled(ac, 0.0, crate::palette::CONTROL_ROW_DIM);
+                let edge = Rect::from_min_size(ac.min, vec2(1.5 * s, ac.height()));
+                ui.painter()
+                    .rect_filled(edge, 0.0, crate::palette::CONTROL_EDGE);
                 text(
                     ui,
                     pos2(left - 2.0 * s, ac.center().y),

@@ -990,7 +990,7 @@ fn window_ui(ui: &mut Ui, e: &mut DrumEditor, s: &Shown, acts: &mut Vec<DrumAct>
 
     // ---- the divider, then the AC row ----
     let (split, _) = ui.allocate_exact_size(vec2(block_w, SPLIT_H), Sense::hover());
-    frame::divider(&painter, split, drums.right());
+    frame::control_divider(&painter, split, drums.right());
     let ac = rows_block(ui, e, s, block_w, grid_w, &["AC"], AC);
     e.hits.ac = Some(ac);
     let id = egui::Id::unique((s.m.salt(), "ac"));
@@ -1064,6 +1064,8 @@ fn rows_block(
     );
     let painter = ui.painter().clone();
     let len = s.bytes[1].clamp(1, STEPS as u8) as usize;
+    // this fork: the AC row is a control lane, in violet
+    let control = first == AC;
     for (r, &label) in labels.iter().enumerate() {
         let y = block.top() + r as f32 * CELL_H;
         let lrect = Rect::from_min_size(pos2(block.left(), y), Vec2::new(KEY_W, CELL_H));
@@ -1072,7 +1074,11 @@ fn rows_block(
             egui::Align2::RIGHT_CENTER,
             label,
             egui::FontId::proportional(LABEL_SIZE),
-            INK_DIM,
+            if control {
+                crate::palette::CONTROL_INK
+            } else {
+                INK_DIM
+            },
         );
         ui.interact(
             lrect,
@@ -1082,13 +1088,26 @@ fn rows_block(
         .on_hover_text(label_name(label));
         e.hits.labels.push(label);
         let row = Rect::from_min_size(pos2(grid.left(), y), vec2(grid_w, CELL_H));
-        let fill: Color32 = if r % 2 == 0 { SLATE_DARK } else { BG };
+        let fill: Color32 = match (control, r % 2 == 0) {
+            (true, true) => crate::palette::CONTROL_ROW,
+            (true, false) => crate::palette::CONTROL_ROW_ALT,
+            (false, true) => SLATE_DARK,
+            (false, false) => BG,
+        };
         painter.rect_filled(row, 0.0, fill);
+        if control {
+            frame::control_edge(&painter, Rect::from_min_max(lrect.min, row.max));
+        }
     }
     paint_columns(&painter, grid, len, s.playing);
     for r in 0..n {
         for st in 0..STEPS {
             if let Some(c) = s.m.color(cell(&s.bytes, st, first + r)) {
+                let c = if control {
+                    crate::palette::ACCENT_CELL
+                } else {
+                    c
+                };
                 let rect = cell_rect(grid, st, r).shrink2(vec2(3.0, 3.0));
                 painter.rect_filled(rect, CornerRadius::same(2), dimmed(c, st >= len));
             }
