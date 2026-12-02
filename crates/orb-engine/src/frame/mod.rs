@@ -318,6 +318,11 @@ pub trait ChannelDevice: SongDevice {
     fn sounding(&self) -> Sounding {
         Sounding::default()
     }
+    /// Not in the original (task-332, this fork's MIDI output): what the step function did in
+    /// its last call that did something. Never anything for the placeholders.
+    fn step_record(&self) -> StepRecord {
+        StepRecord::default()
+    }
     /// Not in the original (task-218): the device's [`Gate`]. Off for the placeholders.
     fn gate(&self) -> Gate {
         Gate::default()
@@ -431,6 +436,73 @@ pub struct Sounding {
 /// The gain from which a drum voice counts as sounding: -60 dB of full scale, for a full-scale
 /// sample ([`crate::drums::Voice::peak`]).
 pub const AUDIBLE: f64 = 0.001;
+
+/// Not in the original (this fork's MIDI output of the plugin, task-332): what a channel
+/// device's step function (slot 1) did in its last call that did something, as
+/// [`ChannelDevice::step_record`] gives it. The step functions only write it; nothing in the
+/// engine reads it, so the audio does not depend on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StepRecord {
+    /// The step calls that did something, counted (wrapping): a reader that keeps the count it
+    /// saw knows whether this record is new.
+    pub count: u64,
+    /// The song's tick of that call (unshuffled, the tick the clock passed to slot 1).
+    pub tick: i32,
+    /// The 303: its gate closed in that call (a note-off that a slide did not skip).
+    pub closed: bool,
+    /// The step's bytes the call played, `len` of them: the 303's six (note, slide, accent, up,
+    /// down, rest), the drum machines' twelve (AC, then the instruments; their first pass, not
+    /// the 909's flam pass). `len` 0: no step was played (the 303's call only closed its gate).
+    pub bytes: [u8; 12],
+    pub len: u8,
+    /// The 303: the slide flag before the step (the step before slid, so the step is legato).
+    pub legato: bool,
+}
+
+/// The writer of a [`StepRecord`] inside a step function: [`StepLog::begin`] at its entry,
+/// then [`StepLog::closed`] and [`StepLog::played`] where it closes the gate or plays a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StepLog {
+    pub record: StepRecord,
+    /// The current call has written `record`.
+    open: bool,
+    /// The current call's tick.
+    tick: i32,
+}
+
+impl StepLog {
+    /// A step call at `tick` begins.
+    pub fn begin(&mut self, tick: i32) {
+        self.open = false;
+        self.tick = tick;
+    }
+
+    fn entry(&mut self) -> &mut StepRecord {
+        if !self.open {
+            self.open = true;
+            self.record = StepRecord {
+                count: self.record.count.wrapping_add(1),
+                tick: self.tick,
+                ..StepRecord::default()
+            };
+        }
+        &mut self.record
+    }
+
+    /// The call closes the 303's gate.
+    pub fn closed(&mut self) {
+        self.entry().closed = true;
+    }
+
+    /// The call plays a step of `bytes` (at most 12), `legato` after a sliding step.
+    pub fn played(&mut self, bytes: &[u8], legato: bool) {
+        let r = self.entry();
+        let n = bytes.len().min(r.bytes.len());
+        r.bytes[..n].copy_from_slice(&bytes[..n]);
+        r.len = n as u8;
+        r.legato = legato;
+    }
+}
 
 /// An insert effect: the distortion, the PCF or the compressor.
 pub trait InsertEffect: SongDevice {

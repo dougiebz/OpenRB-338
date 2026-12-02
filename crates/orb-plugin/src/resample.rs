@@ -139,6 +139,12 @@ impl Resampler {
         (self.delay as u64 * self.den).div_ceil(self.num) as u32
     }
 
+    /// The delay in engine frames (`64 + W`): engine frame `b` plays at host frame
+    /// `(b + delay) * rate / 44100`.
+    pub fn delay(&self) -> u64 {
+        self.delay as u64
+    }
+
     /// The engine frames the next host frame needs end here (inclusive).
     fn needs(&self) -> i64 {
         self.pos - self.delay + self.half as i64

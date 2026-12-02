@@ -11,6 +11,8 @@
 //! - [`editor`]: the editor, orb-ui's panel in the host's window (task-201).
 //! - [`clip`] and [`drag`]: the pattern drag-out, a pattern as a MIDI clip dragged to the host
 //!   (task-203).
+//! - [`midi_out`]: the MIDI output of the notes the sequencers play (this fork's addition,
+//!   task-332).
 //! - [`plugin_log`]: the diagnostic log (task-260), with each activation's library that a test
 //!   reads to tell which copy of the plugin runs (task-244), and the editor's wgpu adapter.
 //!
@@ -22,6 +24,7 @@ pub mod core;
 pub mod drag;
 pub mod editor;
 pub mod instance;
+pub mod midi_out;
 pub mod params;
 pub mod plugin_log;
 pub mod resample;
@@ -30,13 +33,14 @@ pub mod routing;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use nice_plug::midi::{Channel, Key};
+use nice_plug::midi::{Channel, Key, VoiceID};
 use nice_plug::prelude::*;
 
 use orb_player::midi::Message;
 
 use crate::core::{AuxOut, Core, HostEvent, HostTransport};
 use crate::instance::OrbParams;
+use crate::midi_out::OutNote;
 
 /// The plugin's name, permanent after the first release (task-185).
 pub const NAME: &str = "OpenRB-338";
@@ -73,7 +77,13 @@ pub struct OrbPlugin {
     core: Option<Core>,
     /// The host's MIDI messages of one call ([`MAX_EVENTS`] reserved).
     events: Vec<HostEvent>,
+    /// The note-offs a deactivation owes the host, sent at the next call's first frame
+    /// ([`OWED`] reserved; the MIDI output, task-332).
+    owed: Vec<OutNote>,
 }
+
+/// The note-offs a deactivation can owe: every key of the four channels.
+const OWED: usize = 4 * 128;
 
 impl Default for OrbPlugin {
     fn default() -> Self {
@@ -83,6 +93,7 @@ impl Default for OrbPlugin {
             params: Arc::new(OrbParams::new()),
             core: None,
             events: Vec::with_capacity(MAX_EVENTS),
+            owed: Vec::with_capacity(OWED),
         }
     }
 }
@@ -155,6 +166,40 @@ impl OrbPlugin {
     pub fn orb_params(&self) -> &Arc<OrbParams> {
         &self.params
     }
+
+    /// The process side ends (a deactivation, a new activation): the notes it sent and did not
+    /// end are owed to the host as note-offs at the next call.
+    fn release(&mut self) {
+        if let Some(core) = &mut self.core {
+            let owed = &mut self.owed;
+            core.release_all(|n| {
+                if owed.len() < OWED {
+                    owed.push(n);
+                }
+            });
+        }
+    }
+}
+
+/// nice-plug's note event of an output note ([`crate::midi_out`]).
+pub fn note_event(n: OutNote) -> NoteEvent<()> {
+    if n.velocity == 0 {
+        NoteEvent::NoteOff {
+            timing: n.frame,
+            voice_id: VoiceID::Wildcard,
+            channel: Channel::Number(n.channel),
+            key: Key::Number(n.key),
+            velocity: 0.0,
+        }
+    } else {
+        NoteEvent::NoteOn {
+            timing: n.frame,
+            voice_id: VoiceID::Wildcard,
+            channel: Channel::Number(n.channel),
+            key: Key::Number(n.key),
+            velocity: n.velocity as f32 / 127.0,
+        }
+    }
 }
 
 impl Plugin for OrbPlugin {
@@ -187,6 +232,9 @@ impl Plugin for OrbPlugin {
 
     // notes select patterns (channels 1..4); the Standard Mapping also takes control changes
     const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
+    // the notes the sequencers play (this fork's MIDI output, task-332; `crate::midi_out`): an
+    // event output beside the audio buses, which do not change
+    const MIDI_OUTPUT: MidiConfig = MidiConfig::Basic;
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
     type Editor = editor::OrbEditor;
@@ -220,7 +268,9 @@ impl Plugin for OrbPlugin {
         // which library runs, for a test that drives a real host (only with the plugin log on;
         // task-244, task-260)
         plugin_log::activated(rate);
-        // the old player is dropped here, on the main thread
+        // the old player is dropped here, on the main thread; the notes it sent end at the next
+        // call
+        self.release();
         self.core = None;
         let core = instance::core(&self.params, rate);
         context.set_latency_samples(core.latency());
@@ -280,7 +330,21 @@ impl Plugin for OrbPlugin {
                 }
             }
         }
+        // the MIDI output: what a deactivation owes first, then the call's notes
+        for n in self.owed.drain(..) {
+            let _ = context.try_send_event(note_event(n));
+        }
+        if let Some(core) = &mut self.core {
+            core.midi_out(|n| {
+                let _ = context.try_send_event(note_event(n));
+            });
+        }
         ProcessStatus::KeepAlive
+    }
+
+    /// The notes sent and not ended are owed to the host as note-offs at the next call.
+    fn deactivate(&mut self) {
+        self.release();
     }
 }
 

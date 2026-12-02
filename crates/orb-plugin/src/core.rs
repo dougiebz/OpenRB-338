@@ -101,6 +101,7 @@ use orb_player::midi::{Action, Message, StandardMapping, Timed};
 use orb_player::{Audio, Command};
 
 use crate::instance::{Mode, ROWS, Shared};
+use crate::midi_out::{MidiOut, OutNote};
 use crate::params::{self, COUNT, SPECS};
 use crate::resample::{Blocks, ENGINE_RATE, Resampler};
 
@@ -232,6 +233,12 @@ struct Engine {
     mapping: StandardMapping,
     actions: Vec<Timed<Action>>,
     shared: Arc<Shared>,
+    /// The MIDI output (this fork's, task-332): the notes of each block, queued at its host
+    /// frame.
+    midi: MidiOut,
+    /// The engine frames from a block's first frame to the host frame where it plays: 64 at
+    /// 44.1 kHz, the resampler's delay otherwise ([`crate::midi_out`]'s timing).
+    delay: u64,
 }
 
 impl Engine {
@@ -636,6 +643,11 @@ impl Blocks for Engine {
         self.audio
             .set_routing(OutputRouting::from_bits(self.shared.routing_bits()));
         self.audio.render_call();
+        // the block's notes, at the host frame where its first frame plays (the MIDI output,
+        // task-332: it reads the engine, the audio does not depend on it)
+        let at = (self.blocks * BLOCK as u64 + self.delay) * self.rate as u64;
+        self.midi
+            .block(&self.audio, at.div_ceil(ENGINE_RATE as u64));
         self.blocks += 1;
         self.mapping.follow(self.audio.last_snapshot());
         BlockOut {
@@ -693,6 +705,8 @@ pub struct Core {
     rate: u32,
     /// The host frames produced.
     frames: u64,
+    /// The first host frame of the last call.
+    call_start: u64,
 }
 
 impl Core {
@@ -708,6 +722,7 @@ impl Core {
         // the per-device outputs' taps (task-256), allocated here, on the main thread
         audio.enable_taps();
         settle(&mut audio);
+        let midi = MidiOut::new(&audio);
         let out = if rate == ENGINE_RATE {
             // the block ahead: the first 64 host frames are silence
             Out::Direct {
@@ -720,6 +735,10 @@ impl Core {
             }
         } else {
             Out::Resampled(Resampler::new(rate))
+        };
+        let delay = match &out {
+            Out::Direct { .. } => BLOCK as u64,
+            Out::Resampled(r) => r.delay(),
         };
         let mut mapping = StandardMapping::new();
         mapping.channel = shared.remote_channel();
@@ -749,10 +768,13 @@ impl Core {
                 mapping,
                 actions: Vec::with_capacity(ACTIONS),
                 shared,
+                midi,
+                delay,
             },
             out,
             rate,
             frames: 0,
+            call_start: 0,
         }
     }
 
@@ -866,7 +888,21 @@ impl Core {
             self.engine.message(&e.message);
         }
         self.produce(&mut l[done..n], &mut r[done..n], aux, done);
+        self.call_start = self.frames;
         self.frames += n as u64;
+    }
+
+    /// The MIDI output of the last call (this fork's, task-332, [`crate::midi_out`]): the notes
+    /// the plugin's sequencers played whose host frame lies in the call, in order, at their
+    /// frame of the call. A call of no frames has none.
+    pub fn midi_out(&mut self, f: impl FnMut(OutNote)) {
+        self.engine.midi.drain(self.call_start, self.frames, f);
+    }
+
+    /// A note-off at frame 0 for every note sent and not yet ended, for a deactivation (the
+    /// notes not yet sent are dropped).
+    pub fn release_all(&mut self, f: impl FnMut(OutNote)) {
+        self.engine.midi.release_all(f);
     }
 
     /// Applies the parameter values that changed since the last call; during the preview they

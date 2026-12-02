@@ -21,6 +21,8 @@ per-device outputs (section 13). task-217 (the
 user's design of 2026-11-16, task-216) replaced the mode parameter `g1` with the pattern/note
 mode setting and made the panel's Play/Stop the pattern preview (section 4.2). task-218 renamed
 pattern mode Latch Pattern Mode and added Gate Pattern Mode (section 11).
+This fork adds the MIDI output of the notes the sequencers play (section 14, task-332; not
+upstream's).
 
 ## 1. What runs
 
@@ -2022,3 +2024,68 @@ a device out of the Mix; a drum instrument out of its bus. `src/routing.rs`: the
 keys and the saved routing. `tests/state.rs`: the round trip and a state without `routing`.
 `tests/exports.rs`: the 27 VST3 buses and their names. `tests/no_alloc.rs`: routing changes
 and every bus pattern while playing.
+
+## 14. MIDI output (this fork's addition, task-332)
+
+Not upstream's: the fork's branch `feat/midi-out` builds task-332 with task-331's recommended
+answers. The plugin declares a MIDI event output (`MIDI_OUTPUT = Basic`) beside its audio buses,
+which do not change, nor do the parameter ids (`tests/param_ids.txt`) or the state. The same
+crate builds the VST3 and the CLAP, and nice-plug's wrappers send the events of both formats
+from the one `ProcessContext::try_send_event` call.
+
+**What is sent** (task-331's answers):
+1. The mapping of `docs/midi.md` 5: channels 1..4 are 303-1, 303-2, 808, 909; the drums on
+   their General MIDI notes (the 808's shared slots by their switches); the drag-out's
+   velocities (5.6). The code is the drag-out's (`clip::key_303`, `clip::velocity_303`,
+   `clip::drum_note`), so the two cannot drift apart. Played back into another instance in
+   note mode, the output plays the patterns.
+2. Only what the plugin's sequencers play: Latch and Gate Pattern Mode and the preview. Notes
+   played into the plugin in note mode are never sent (they do not go through the step
+   functions), so the output cannot feed back.
+3. A section whose mixer channel is off (its On/off, the mute) sends nothing, its drums
+   included, and its sounding notes end; a section switched off on its own panel plays no
+   step, so it sends nothing either. A closed pattern gate (Gate Pattern Mode) counts as off.
+   The engine has no per-instrument mute; the drum notes follow their machine's channel.
+4. Always on, no setting: the output does nothing until the host routes it.
+5. The plugin only; the standalone app has no MIDI output.
+
+**Where the notes come from.** The step functions of the 303s, the 808 and the 909 (slot 1,
+`orb_engine::tb303`, `tr808`, `tr909`) write a record of each call that did something
+(`orb_engine::frame::StepRecord`: the step's bytes, whether the 303's gate closed, whether the
+step was legato, the tick). They only write it; nothing in the engine reads it, and the corpus
+renders are unchanged (`cargo test --release -p orb-engine --test corpus_golden`). After each
+64-frame block the plugin (`crates/orb-plugin/src/midi_out.rs`) reads the four records:
+
+- a 303 step that attacks is a note-on (a sounding note ends first); a legato step to another
+  key is a note-on, and the key before ends 12 ticks later (`clip::OVERLAP`); a legato step to
+  the same key (a tie) sends nothing; the gate's close is the note-off;
+- each hit of a drum step is a note-on, its note-off 24 ticks later (`clip::DRUM_LEN`); the
+  909's flam is the hit's velocity, not a second note.
+
+A note-off due at a tick goes out in the first block whose song tick is at or past it, as the
+engine's own steps do.
+
+**Timing.** The notes of engine block `m` go out at the host frame where the block's first frame
+plays: `ceil((64m + D) * rate / 44100)`, with `D` = 64 at 44.1 kHz and `64 + W` with the
+resampler (section 4.1). That is the audio's latency, which the host compensates, so a note
+lines up with its sound. A block is rendered before its frame comes (section 4), so its notes
+wait in a queue until the call that holds their frame. The notes of one frame are in order,
+note-offs first. Nothing allocates.
+
+**No hanging notes.** Every sounding note ends when the song stops (the host's Stop, the end of
+the preview), when the song's tick goes back (a host loop or jump), when another
+song becomes current (a song load, a state restore), a section's notes when its pattern changes
+or it is muted, and on deactivation: the plugin keeps the notes the host received and sends their
+note-offs at the next call's first frame.
+
+**Tests** (`crates/orb-plugin/tests/midi_out.rs`): a pattern of each section with slides, ties,
+accents, rests, Up and Down, the 909's flams and a flam-only value, two of them shuffled, played
+with odd host buffers (97, 333 frames) at 44.1 and 48 kHz: three loops of output equal the
+drag-out clips (`clip::notes`) at the frames where the engine plays each tick, within one frame;
+Stop, a host jump, a mute, a pattern change by note, a state restore and a deactivation in the
+middle of a held 303 note each end every sounding note; note mode sends nothing; a muted section
+sends nothing.
+
+**Not checked:** a real host. Whether REAPER, Bitwig and the others record or route the output,
+and whether each delays it by the plugin's latency as it does the audio, is the user's check
+(task-332 AC 5; no REAPER test was written).

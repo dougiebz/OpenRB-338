@@ -25,7 +25,8 @@ use std::sync::Arc;
 
 use crate::drums::{DrumOutput, Dual, Filter, Pitched, Simple, VoiceMut, render_split};
 use crate::frame::{
-    Block, BlockContext, ChannelDevice, Gate, GateClock, SongDevice, Sounding, Split, gate_arm,
+    Block, BlockContext, ChannelDevice, Gate, GateClock, SongDevice, Sounding, Split, StepLog,
+    StepRecord, gate_arm,
 };
 use crate::process::ProcessState;
 use crate::samples::{Retired, Sample, SampleSet};
@@ -285,6 +286,9 @@ pub struct Tr909 {
     ac_bits: u32,
     /// Not in the original (task-218): the plugin's pattern gate ([`ChannelDevice::set_gate`]).
     pub pattern_gate: Gate,
+    /// Not in the original (task-332): what the step function played, for the plugin's MIDI
+    /// output ([`ChannelDevice::step_record`]). Written by slot 1 only, read by nothing here.
+    pub step_log: StepLog,
     /// The hits per sound ([`Sounding::hits`]).
     hits: [u32; 16],
     /// Not in the original (task-245): the flams note-mode notes armed, by instrument column.
@@ -419,6 +423,7 @@ impl Tr909 {
             hit_ac: false,
             ac_bits: 0,
             pattern_gate: Gate::default(),
+            step_log: StepLog::default(),
             hits: [0; 16],
             note_flam: [None; 12],
         }
@@ -752,6 +757,10 @@ impl SongDevice for Tr909 {
             // reads the bytes after the pattern (OB-27, task-337)
             std::array::from_fn(|i| p.get(at + i).copied().unwrap_or(0))
         };
+        if !flam {
+            self.step_log.begin(tick);
+            self.step_log.played(&row, false);
+        }
         // 0x1002ACAF: f32(AC * accent level * 0.03125f + 1.0)
         self.set_accent(row[AC]);
         for i in (1..=11).rev() {
@@ -912,6 +921,10 @@ impl ChannelDevice for Tr909 {
 
     fn live_note_on(&mut self, note: u8, velocity: u8) {
         self.key_on(note, velocity);
+    }
+
+    fn step_record(&self) -> StepRecord {
+        self.step_log.record
     }
 
     fn sounding(&self) -> Sounding {

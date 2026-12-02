@@ -165,7 +165,8 @@ orb's own mapping of MIDI notes for the VST3 plugin (`docs/plugin.md`), decided 
 original plays no device from notes (section 4), and its Standard Mapping
 (`docs/standard_midi_mapping.md`) stays as it is, on a channel of its own. Four features use
 this mapping: Latch Pattern Mode's pattern selection (task-198), Gate Pattern Mode's gates
-(task-218), note mode's live play (task-200) and the pattern drag-out (task-203). The engine facts below carry the DLL's addresses; [C] means read
+(task-218), note mode's live play (task-200) and the pattern drag-out (task-203); this fork's MIDI
+output (5.7) uses it too. The engine facts below carry the DLL's addresses; [C] means read
 in the disassembly of a read-only headless copy of `ReBirth.dll.i64` (2026-11-16), and the engine
 code named matches the corpus byte for byte.
 
@@ -445,3 +446,17 @@ shuffle 0..127, the panel's Shuffle knob when the clip is made), and every 303 g
 ticks late. Note mode plays notes when they come and has no shuffle of its own, so a straight
 clip would lose the groove. A host's own swing can still be applied to a pattern saved without
 Shuffle.
+
+### 5.7 The plugin's MIDI output (this fork's addition, task-332)
+
+Not upstream's: added on the fork's branch `feat/midi-out`, following task-331's recommended
+answers to its five questions. The plugin sends the notes its own sequencers play, live, with
+this section's mapping: the channels of 5.1, the drums on the notes of 5.4, the velocities of
+5.6, and the 303's notes by the gate rules above (the same code as the drag-out's,
+`clip::key_303`, `clip::velocity_303`, `clip::drum_note`). What it sends for a pattern is that
+pattern's drag-out clip as the engine plays it, loop after loop, Shuffle included; the
+exception is a slide out of the pattern's last step, which the output plays legato into the
+next loop (the clip, one loop long, ends the note at the clip's end). The notes played into the
+plugin in note mode are not sent, a section whose mixer channel is off (or whose pattern gate
+is closed) sends nothing, and it is always on. Where the notes come from and when they end:
+`docs/plugin.md` section 14.
