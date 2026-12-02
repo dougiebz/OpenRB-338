@@ -127,6 +127,15 @@ Besides its main output, **Mix**, the plugin has four stereo outputs, one per de
 2. Play the pattern notes of a section, 0 to 31, from a keyboard on that section's channel (a MIDI-learned pad row also works). The pattern changes at once, in time, and stays until the next note.
 3. Record the notes into a MIDI clip to keep the performance: the clip, not automation, is the record.
 
+## 8. The effect plugins
+
+The same install also holds ReBirth's four effects as effect plugins of their own: **OpenRB-338 PCF**, **OpenRB-338 Delay**, **OpenRB-338 Distortion** and **OpenRB-338 Compressor** (VST 3 and CLAP, and on macOS Audio Unit; the CLAP and Audio Unit versions are this fork's addition). Put them on any track, for example after a per-device output with a DAW effect between them.
+
+- **Sound.** Each is the engine's own effect at 44.1 kHz. The PCF, the distortion and the compressor work on each side separately; the delay passes its input and adds the echoes of its mono mix, set by its Send and panned by its Pan.
+- **Tempo.** The PCF's patterns follow the host's position and tempo, the delay's steps the host's tempo.
+- **Rebuilding ReBirth's chain.** Turn the device's effects off in the instrument and take its output. On the track, the order is Distortion, PCF, Compressor. Use the track's fader and pan for the channel's level and pan, and pan before the Delay: in ReBirth the echoes follow the delay's pan. Put the Compressor on the master for ReBirth's master compressor.
+- **Latency.** 64 samples at 44.1 kHz, 142 at 48 kHz.
+
 <!-- vst3-only -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/steinberg/VST_Compatible_Logo_Steinberg_negative.svg">

@@ -131,7 +131,7 @@ const fn tr909(c: u8) -> Spec {
 }
 
 /// The effects' controllers.
-const fn effect(d: Device, c: u8) -> Spec {
+pub const fn effect(d: Device, c: u8) -> Spec {
     let t = Target::Ctrl(d, c);
     match d {
         Device::Delay => {

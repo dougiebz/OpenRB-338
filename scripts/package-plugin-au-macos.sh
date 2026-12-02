@@ -10,9 +10,15 @@
 # both) and joins each bundle's binary with lipo, so one download runs on Intel and Apple silicon
 # Macs and the build does not wait for GitHub's scarce arm64 runners.
 #
+# The component holds five units: the instrument (aumu Rb38 Orb3) and ReBirth's four effects as
+# effect plugins (task-351, this fork's addition): aufx RbPc, RbDl, RbDs and RbCm, manufacturer
+# Orb3. Their subtypes are set in the component's Info.plist after the build (see
+# crates/orb-plugin/au/CMakeLists.txt for why).
+#
 # Needs a Mac with Xcode's command line tools and cmake 3.21 or newer. Ad-hoc signed only, as the
 # other bundles are (docs/building.md). To try it: copy OpenRB-338.component to
-# ~/Library/Audio/Plug-Ins/Components/ and run `auval -v aumu Rb38 Orb3`.
+# ~/Library/Audio/Plug-Ins/Components/ and run `auval -v aumu Rb38 Orb3` (and
+# `auval -v aufx RbPc Orb3` and so on for the effects).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -69,6 +75,29 @@ cmake -S "$root/crates/orb-plugin/au" -B "$build" \
 cmake --build "$build" --config Release
 component=$(find "$build" -maxdepth 3 -name "$name.component" -type d | head -n 1)
 [ -n "$component" ] || { echo "cmake built no $name.component" >&2; exit 1; }
+
+# The permanent codes of the five units, by the entry names clap-wrapper writes
+# ("<manufacturer>: <plugin>"): the instrument's subtype as it always was, the effects' own.
+plist=$component/Contents/Info.plist
+pb=/usr/libexec/PlistBuddy
+i=0
+while entry=$("$pb" -c "Print :AudioComponents:$i:name" "$plist" 2>/dev/null); do
+    case $entry in
+        "$name: $name") type=aumu; subtype=Rb38 ;;
+        "$name: $name PCF") type=aufx; subtype=RbPc ;;
+        "$name: $name Delay") type=aufx; subtype=RbDl ;;
+        "$name: $name Distortion") type=aufx; subtype=RbDs ;;
+        "$name: $name Compressor") type=aufx; subtype=RbCm ;;
+        *) echo "an Audio Unit entry this script does not know: $entry" >&2; exit 1 ;;
+    esac
+    have=$("$pb" -c "Print :AudioComponents:$i:type" "$plist")
+    [ "$have" = "$type" ] || { echo "$entry: type $have, expected $type" >&2; exit 1; }
+    "$pb" -c "Set :AudioComponents:$i:subtype $subtype" "$plist"
+    "$pb" -c "Set :AudioComponents:$i:manufacturer Orb3" "$plist"
+    echo "$entry: $type $subtype Orb3"
+    i=$((i + 1))
+done
+[ "$i" -eq 5 ] || { echo "the component has $i Audio Unit entries, expected 5" >&2; exit 1; }
 
 mkdir -p "$out"
 # the Audio Unit, and the CLAP and VST3 it was made with, side by side

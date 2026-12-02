@@ -20,13 +20,13 @@ use crate::core::{AuxOut, BLOCK, BlockOut};
 pub const ENGINE_RATE: u32 = 44_100;
 
 /// The kernel's half width in engine frames when the host rate is at least 44.1 kHz.
-const HALF: usize = 32;
+pub(crate) const HALF: usize = 32;
 
 /// The phases precomputed at most (more distinct phases are computed per frame).
-const MAX_TABLE_PHASES: u64 = 4096;
+pub(crate) const MAX_TABLE_PHASES: u64 = 4096;
 
 /// The cutoff, a fraction of the lower Nyquist frequency.
-const CUTOFF: f64 = 0.94;
+pub(crate) const CUTOFF: f64 = 0.94;
 
 /// Where the engine's frames come from.
 pub trait Blocks {
@@ -40,7 +40,7 @@ fn gcd(a: u64, b: u64) -> u64 {
 
 /// The weights of phase `p` (the fraction `p / den` of an engine frame) for a kernel of half
 /// width `half` and cutoff `cutoff`: tap `i` is engine frame `base - half + 1 + i`.
-fn weights(den: u64, half: usize, cutoff: f64, p: u64, w: &mut [f64]) {
+pub(crate) fn weights(den: u64, half: usize, cutoff: f64, p: u64, w: &mut [f64]) {
     let frac = p as f64 / den as f64;
     let half = half as f64;
     let mut sum = 0.0;
