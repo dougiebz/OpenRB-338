@@ -326,6 +326,11 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                     &shortcuts::KEYS_PATTERNS,
                     "Options > Select Patterns from Keyboard",
                 ),
+                menu_row(
+                    is_mac,
+                    &shortcuts::PANIC,
+                    "Panic (menu bar): stop every note and sound",
+                ),
             ],
         },
         Group {
@@ -780,7 +785,9 @@ mod tests {
                 .map(|r| r.keys.clone())
                 .collect()
         };
-        let keys = ["N", "O", "S", "I", "Z", "X", "C", "V", "D", "B", "F", "G"];
+        let keys = [
+            "N", "O", "S", "I", "Z", "X", "C", "V", "D", "B", "F", "G", "Period",
+        ];
         // Mods > Info (task-336) is the one shifted row here, after File > Info
         let want = |cmd: &str, shifted: &str| -> Vec<String> {
             let mut v: Vec<String> = keys.iter().map(|k| format!("{cmd}+{k}")).collect();

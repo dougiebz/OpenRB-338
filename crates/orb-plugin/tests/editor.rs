@@ -2073,3 +2073,39 @@ fn the_about_window_has_a_copy_version_button() {
     h.click(r.center());
     assert_eq!(h.copied, vec![orb_ui::about::VERSION.to_string()]);
 }
+
+/// This fork's Panic: a button at the right end of the menu bar; its click runs the Panic on
+/// the process side (note mode's held note stops), and changes no parameter.
+#[test]
+fn the_menu_bars_panic_button_stops_the_held_notes() {
+    let mut h = Harness::new(with("303_accent0"));
+    let r = h.text_rect(orb_ui::menu::PANIC_TEXT);
+    assert!(r.right() > h.size.x - 80.0, "at the right end: {r:?}");
+    assert!(r.bottom() <= MENU_H, "in the menu bar: {r:?}");
+    // a 303 note held in note mode
+    h.process(&[HostEvent {
+        frame: 0,
+        message: Message::NoteOn {
+            channel: 0,
+            note: 36,
+            velocity: 100,
+        },
+    }]);
+    let out = |h: &mut Harness| {
+        let (mut l, mut r) = (vec![0f32; 4096], vec![0f32; 4096]);
+        let t = HostTransport::default();
+        h.core
+            .process_with(&mut l, &mut r, &h.params.values(), &t, &[]);
+        l.iter().chain(&r).fold(0f32, |m, v| m.max(v.abs()))
+    };
+    assert!(out(&mut h) > 0.05, "the note sounds");
+    let values = h.params.values();
+    assert_eq!(h.params.shared().panics(), 0);
+    h.click(r.center());
+    h.frame(vec![]);
+    assert_eq!(h.params.shared().panics(), 1, "one click, one Panic");
+    // the blocks rendered ahead, then nothing
+    out(&mut h);
+    assert!(out(&mut h) <= 1.0 / 32768.0, "silent after the Panic");
+    assert_eq!(h.params.values(), values);
+}

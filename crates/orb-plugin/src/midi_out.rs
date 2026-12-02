@@ -212,6 +212,14 @@ impl MidiOut {
         }
     }
 
+    /// This fork's Panic, before the engine block whose first frame plays at host frame `at`:
+    /// a note-off at `at` for every note that is on (queued, or received by the host), and the
+    /// waiting note-offs and the 303s' sounding keys are forgotten. The notes of later blocks
+    /// go out as before.
+    pub fn panic(&mut self, at: u64) {
+        self.all_off(at);
+    }
+
     /// After an engine block, the first frame of which plays at host frame `at`: the block's
     /// notes ([`MidiOut`]'s module doc).
     pub fn block(&mut self, audio: &Audio, at: u64) {

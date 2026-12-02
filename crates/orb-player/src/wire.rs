@@ -358,6 +358,7 @@ mod c {
     pub const STEP: u8 = 31;
     pub const PREVIEW_AUDIO: u8 = 32;
     pub const PREVIEW_STOP: u8 = 33;
+    pub const PANIC: u8 = 34;
 }
 
 fn write_note_clock(w: &mut W, n: &NoteClock) {
@@ -579,6 +580,7 @@ fn write_command(w: &mut W, cmd: &Command) -> bool {
             w.0.extend_from_slice(bytes);
         }
         Command::PreviewStop => w.u8(c::PREVIEW_STOP),
+        Command::Panic => w.u8(c::PANIC),
         Command::Load(_) | Command::Mod(_) | Command::Preview(_) => return false,
     }
     true
@@ -675,6 +677,7 @@ fn read_command(r: &mut Rd) -> R<Command> {
             Command::Preview(Box::new(Preview::new(Arc::new(Sample::from_audio(&a)))))
         }
         c::PREVIEW_STOP => Command::PreviewStop,
+        c::PANIC => Command::Panic,
         _ => return Err(Malformed),
     })
 }
@@ -1196,6 +1199,7 @@ mod tests {
                 bytes: [9; 12],
             },
             Command::PreviewStop,
+            Command::Panic,
         ];
         for c in all {
             let mut a = W::default();

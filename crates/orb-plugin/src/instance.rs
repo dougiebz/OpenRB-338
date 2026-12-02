@@ -216,6 +216,9 @@ pub struct Shared {
     preview_values: [AtomicI32; COUNT],
     /// The output routing ([`OutputRouting::to_bits`]).
     routing: AtomicU32,
+    /// The Panic requests made (this fork's Panic): the process side runs one when the count
+    /// differs from the one it last saw.
+    panics: AtomicU32,
 }
 
 impl Default for Shared {
@@ -227,6 +230,7 @@ impl Default for Shared {
             preview: AtomicBool::new(false),
             preview_values: std::array::from_fn(|i| AtomicI32::new(SPECS[i].default as i32)),
             routing: AtomicU32::new(OutputRouting::default().to_bits()),
+            panics: AtomicU32::new(0),
         }
     }
 }
@@ -286,6 +290,15 @@ impl Shared {
 
     fn set_remote_channel(&self, c: u8) {
         self.remote_channel.store(c, Ordering::Relaxed);
+    }
+
+    /// The Panic requests made so far (this fork's Panic, [`OrbParams::panic`]).
+    pub fn panics(&self) -> u32 {
+        self.panics.load(Ordering::Acquire)
+    }
+
+    fn request_panic(&self) {
+        self.panics.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -1120,6 +1133,14 @@ impl OrbParams {
             return Err("not a pattern edit".into());
         }
         m.send(c)
+    }
+
+    /// This fork's Panic (the menu bar's Panic): the process side, at its next block, lets go
+    /// of note mode's held notes, stops every sound (`Command::Panic`) and sends a note-off for
+    /// every note of its MIDI output that is on. The transport, the song and the controls are
+    /// untouched.
+    pub fn panic(&self) {
+        self.shared.request_panic();
     }
 
     /// The Vintage sound model (song msg 35 id 21).

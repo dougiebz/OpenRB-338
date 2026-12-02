@@ -2248,3 +2248,33 @@ output flushes a subnormal sample to zero (`fx::dsp::flush`), which changes no o
 **Not done** (task-351's REAPER part): the test songs, the `tools/` script that turns a song into
 a REAPER project with the effect plugins, the opt-in REAPER comparison and the user's listening
 check.
+
+## 16. Panic (this fork's addition)
+
+Not upstream's. The editor's menu bar has a Panic button at its right end (`docs/ui_spec.md`
+section 18; the plugin's editor takes no keys, so it has no shortcut there). A click calls
+`OrbParams::panic`, which counts a request in the settings the main thread shares with the process
+side (`Shared::panics`); nothing goes through the parameters or the host. The process side checks
+the count before each engine block (`core.rs`, `next_block`) and, when it changed:
+
+1. sends `orb_player::Command::Panic` to its own player: note mode's held notes on the four
+   sections are let go (the path of `Command::NotesOff`, task-258), and every sound stops at
+   once (`Engine::panic`: the 303s' gates, amp, envelopes and filter state; the 808's and 909's
+   voices; the delay's line; the PCF's filter state; the send bus and the leftover samples);
+2. ends the MIDI output's notes (section 14, `MidiOut::panic`): a note-off at the block's host
+   frame for every note that is on, queued or received by the host; the waiting note-offs and
+   the 303s' sounding keys are forgotten, so instruments downstream stop too.
+
+The transport, the host sync, the mode, the parameters, the song and the patterns are untouched:
+in the pattern modes a playing song goes on, and the next steps' notes sound and are sent as
+before. A request made while no process side runs (before an activation) is not carried into
+the next one (`Core::new` takes the count as seen). The Panic reaches the blocks after the one or
+two rendered ahead (section 4), so it is heard within about 3 ms at 44.1 kHz.
+
+**Tests**: `crates/orb-player/tests/panic.rs` (held notes on each section and on all four stop,
+the output after the Panic is 0, a delay tail stops, a playing song keeps its position and plays
+its next steps within one int16 step of the run without a Panic, the engine's Panic changes no
+pattern or parameter); `crates/orb-plugin/tests/panic.rs` (note mode's held notes stop and the
+parameters and mode stay; every sounding MIDI output note gets its note-off after the Panic, and
+the note-ons after it are the run's without it); `crates/orb-plugin/tests/editor.rs` (the
+button is drawn at the right end of the menu bar and its click runs the Panic).

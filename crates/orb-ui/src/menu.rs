@@ -176,6 +176,10 @@ pub enum Cmd {
     /// Edit > Initialize Song from Pattern Mode, the original's command 307: asks first
     /// ([`App::init_song_ui`]).
     InitSong,
+    /// The Panic button at the right end of the menu bar, Ctrl/Cmd+Period (this fork's
+    /// addition, [`App::panic`]): every held note and every sound stops; the transport, the
+    /// song and the controls are untouched.
+    Panic,
 }
 
 /// What Edit > Undo puts back: pattern `pattern` of row `row` held `bytes` before the command
@@ -1458,6 +1462,17 @@ impl App {
                     self.confirm_init = true;
                 }
             }
+            Cmd::Panic => self.panic(),
+        }
+    }
+
+    /// This fork's Panic ([`Cmd::Panic`]): `orb_player::Command::Panic` to the player (in a
+    /// plugin's editor the plugin's process side runs it, and its MIDI output ends its notes).
+    /// Nothing without a link (the demo panel).
+    pub fn panic(&mut self) {
+        if let Some(link) = &mut self.link {
+            link.send([orb_player::Command::Panic]);
+            self.status = Some("Panic: every note and sound stopped".into());
         }
     }
 
@@ -2158,8 +2173,12 @@ impl App {
                 ui.add_enabled_ui(enabled, |ui| {
                     egui::MenuBar::new().ui(ui, |ui| {
                         self.menu_items(ui, &mut cmd);
+                        // where the menus end (the layout's cursor), before anything is placed
+                        // at the bar's right end
+                        let _menus_end = ui.cursor().left();
+                        let _panic_w = self.panic_button(ui, &mut cmd);
                         #[cfg(target_arch = "wasm32")]
-                        self.radio_indicator(ui, &mut cmd);
+                        self.radio_indicator(ui, &mut cmd, _menus_end, _panic_w);
                     });
                 });
             });
@@ -2182,20 +2201,65 @@ impl App {
         }
     }
 
-    /// While radio mode is on (the web page, task-338): at the right end of the menu bar a
-    /// highlighted "Radio Mode" (a click turns it off) and the skip button "Next song", painted
-    /// (no font has the glyph). They are placed from the bar's right edge, over the menus'
-    /// space, so they are always on the screen; where the menus leave no room for the full
-    /// label, it is "Radio" ([`radio_form`]).
+    /// The Panic button (this fork's addition, [`Cmd::Panic`]) at the right end of the menu
+    /// bar: one click, as a button, not a menu. A red fill and white bold text so it is found
+    /// at once; placed from the bar's right edge, as the radio indicator is. Returns the width
+    /// it takes (with the gap before it).
+    fn panic_button(&mut self, ui: &mut Ui, cmd: &mut Option<Cmd>) -> f32 {
+        let row = ui.max_rect();
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let text = egui::RichText::new(PANIC_TEXT)
+            .font(font.clone())
+            .strong()
+            .color(Color32::WHITE);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(PANIC_TEXT.into(), font, Color32::WHITE);
+        let w = galley.size().x + 2.0 * ui.spacing().button_padding.x + 8.0;
+        let h = (row.height() - 2.0).max(galley.size().y);
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(row.right() - 2.0 - w / 2.0, row.center().y),
+            egui::vec2(w, h),
+        );
+        let hover = if self.is_plugin() {
+            PANIC_HOVER.to_string()
+        } else {
+            format!(
+                "{PANIC_HOVER} ({})",
+                shortcuts::text(ui.ctx(), &shortcuts::PANIC)
+            )
+        };
+        let b = egui::Button::new(text)
+            .fill(PANIC_FILL)
+            .stroke(egui::Stroke::new(1.0, PANIC_STROKE));
+        if ui.put(rect, b).on_hover_text(hover).clicked() {
+            *cmd = Some(Cmd::Panic);
+        }
+        w + 2.0 + ui.spacing().item_spacing.x
+    }
+
+    /// While radio mode is on (the web page, task-338): at the right end of the menu bar,
+    /// left of the Panic button (`reserve` points), a highlighted "Radio Mode" (a click turns
+    /// it off) and the skip button "Next song", painted (no font has the glyph). They are
+    /// placed from the bar's right edge, over the menus' space, so they are always on the
+    /// screen; where the menus leave no room for the full label, it is "Radio"
+    /// ([`radio_form`]). `menus_end` is where the menus end: the layout's cursor after them
+    /// (the bar's own `min_rect` is already as wide as the bar, `MenuBar::ui` sets its minimum
+    /// size to the available width).
     #[cfg(target_arch = "wasm32")]
-    fn radio_indicator(&mut self, ui: &mut Ui, cmd: &mut Option<Cmd>) {
+    fn radio_indicator(
+        &mut self,
+        ui: &mut Ui,
+        cmd: &mut Option<Cmd>,
+        menus_end: f32,
+        reserve: f32,
+    ) {
         if !self.web_radio.on {
             return;
         }
-        let row = ui.max_rect();
-        // where the menus end: the layout's cursor (the bar's own `min_rect` is already as wide as
-        // the bar, `MenuBar::ui` sets its minimum size to the available width)
-        let menus_w = ui.cursor().left() - row.left();
+        let mut row = ui.max_rect();
+        row.max.x -= reserve;
+        let menus_w = menus_end - row.left();
         let font = egui::TextStyle::Button.resolve(ui.style());
         let color = ui.visuals().text_color();
         let pad = 2.0 * ui.spacing().button_padding.x;
@@ -2589,6 +2653,12 @@ const INIT_ITEMS: [(&str, Cmd); 2] = [
 /// The original's question before Initialize Song from Pattern Mode (alert 500128003).
 pub const INIT_SONG_TEXT: &str =
     "This will overwrite your entire Song - all knob and button automation will be cleared.";
+
+/// The Panic button's label, hover text and colors (this fork's addition).
+pub const PANIC_TEXT: &str = "Panic";
+const PANIC_HOVER: &str = "Stop every note and sound now; the song and the transport go on";
+const PANIC_FILL: Color32 = Color32::from_rgb(0xB0, 0x1E, 0x1E);
+const PANIC_STROKE: Color32 = Color32::from_rgb(0x6E, 0x0E, 0x0E);
 
 /// The items of the Help menu, in order.
 const HELP_ITEMS: &[(&str, Cmd)] = &[

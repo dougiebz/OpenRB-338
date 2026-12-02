@@ -367,6 +367,13 @@ impl Pcf {
 }
 
 impl SongDevice for Pcf {
+    /// Not in the original (this fork's Panic): the filter's state to 0, so a resonance does
+    /// not ring on.
+    fn sound_off(&mut self) {
+        self.lp = [0.0; 2];
+        self.bp = [0.0; 2];
+    }
+
     fn live(&self) -> &[u8] {
         &self.live
     }
