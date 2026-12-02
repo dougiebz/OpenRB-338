@@ -223,7 +223,8 @@ fn the_clap_entry_has_the_identity_and_plays_a_restored_song() {
             as *const clap_plugin_factory;
         assert!(!factory.is_null());
         let f = &*factory;
-        assert_eq!((f.get_plugin_count.unwrap())(factory), 1);
+        // the instrument first, then the four effect plugins (task-351, tests/fx_plugins.rs)
+        assert_eq!((f.get_plugin_count.unwrap())(factory), 5);
         let d = &*(f.get_plugin_descriptor.unwrap())(factory, 0);
         assert_eq!(text(d.id), "io.github.pingw33n.openrb-338");
         assert_eq!(text(d.name), "OpenRB-338");

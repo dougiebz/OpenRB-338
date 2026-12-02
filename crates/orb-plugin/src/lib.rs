@@ -13,6 +13,8 @@
 //!   (task-203).
 //! - [`midi_out`]: the MIDI output of the notes the sequencers play (this fork's addition,
 //!   task-332).
+//! - [`fx`]: ReBirth's four effects as plugins of their own in the same library (task-351; this
+//!   fork's addition: also as CLAP and Audio Unit).
 //! - [`plugin_log`]: the diagnostic log (task-260), with each activation's library that a test
 //!   reads to tell which copy of the plugin runs (task-244), and the editor's wgpu adapter.
 //!
@@ -23,6 +25,7 @@ pub mod clip;
 pub mod core;
 pub mod drag;
 pub mod editor;
+pub mod fx;
 pub mod instance;
 pub mod midi_out;
 pub mod params;
@@ -366,5 +369,20 @@ impl Vst3Plugin for OrbPlugin {
         &[Vst3SubCategory::Instrument, Vst3SubCategory::Synth];
 }
 
-nice_export_clap!(OrbPlugin);
-nice_export_vst3!(OrbPlugin);
+use fx::{CompressorPlugin, DelayPlugin, DistortionPlugin, PcfPlugin};
+
+// The instrument first: hosts and the Audio Unit wrapper know it by its index 0 too.
+nice_export_clap!(
+    OrbPlugin,
+    PcfPlugin,
+    DelayPlugin,
+    DistortionPlugin,
+    CompressorPlugin
+);
+nice_export_vst3!(
+    OrbPlugin,
+    PcfPlugin,
+    DelayPlugin,
+    DistortionPlugin,
+    CompressorPlugin
+);
