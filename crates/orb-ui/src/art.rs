@@ -1,4 +1,5 @@
-//! The panel's SVG parts (`assets/ui`), embedded by `build.rs`, and the knob designs.
+//! The panel's SVG parts (`assets/ui`), embedded by `build.rs`, the photo skin's photographs
+//! (`assets/skin`), and the knob designs.
 
 include!(concat!(env!("OUT_DIR"), "/parts_gen.rs"));
 
@@ -42,6 +43,9 @@ pub fn part(name: &str) -> Option<Part> {
 pub struct PartSet {
     /// Sorted by name.
     parts: Vec<Part>,
+    /// The photographs that stand in for parts of the set (part name, PNG bytes), sorted by
+    /// name: the photo skin's ([`PartSet::photo`]); none in the other sets.
+    photos: &'static [(&'static str, &'static [u8])],
 }
 
 impl PartSet {
@@ -51,8 +55,29 @@ impl PartSet {
         SET.get_or_init(|| {
             std::sync::Arc::new(PartSet {
                 parts: PARTS.iter().map(Part::from_row).collect(),
+                photos: &[],
             })
         })
+    }
+
+    /// The photo skin's set: the embedded parts of `assets/ui`, and the photographs of
+    /// `assets/skin` (embedded by `build.rs`) standing in for the parts they name. A
+    /// photograph fills its control's rectangle (no bleed), so nothing on the panel moves; a
+    /// part without one is drawn from its SVG.
+    pub fn photo() -> &'static std::sync::Arc<PartSet> {
+        static SET: std::sync::OnceLock<std::sync::Arc<PartSet>> = std::sync::OnceLock::new();
+        SET.get_or_init(|| {
+            std::sync::Arc::new(PartSet {
+                parts: PARTS.iter().map(Part::from_row).collect(),
+                photos: PHOTOS,
+            })
+        })
+    }
+
+    /// The PNG bytes of the photograph that stands in for the part `name`, if the set has one.
+    pub fn photo_png(&self, name: &str) -> Option<&'static [u8]> {
+        let i = self.photos.binary_search_by(|p| p.0.cmp(name)).ok()?;
+        Some(self.photos[i].1)
     }
 
     /// A set of the SVG files `files` (part name, SVG bytes) named `set` (for the parts'
@@ -89,7 +114,7 @@ impl PartSet {
             });
         }
         parts.sort_by(|a, b| a.name.cmp(b.name));
-        Ok(PartSet { parts })
+        Ok(PartSet { parts, photos: &[] })
     }
 
     /// The part called `name`.
@@ -102,6 +127,50 @@ impl PartSet {
     pub fn all(&self) -> impl Iterator<Item = Part> + '_ {
         self.parts.iter().copied()
     }
+}
+
+/// The longest side a photograph is kept at: the smallest texture limit egui assumes (its
+/// default `max_texture_side`), over three times the panel's width.
+pub const PHOTO_MAX_SIDE: u32 = 2048;
+
+/// The decoded photograph of the part `name` (PNG `bytes`), scaled down to
+/// [`PHOTO_MAX_SIDE`] if larger, decoded once and kept for the process. A failure is said once
+/// on stderr and gives `None` (the part is then drawn from its SVG).
+pub fn photo_image(name: &str, bytes: &[u8]) -> Option<std::sync::Arc<egui::ColorImage>> {
+    type Cache = std::collections::HashMap<String, Option<std::sync::Arc<egui::ColorImage>>>;
+    static IMAGES: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
+    let mut images = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    let images = images.get_or_insert_with(Cache::new);
+    if let Some(known) = images.get(name) {
+        return known.clone();
+    }
+    let decoded = decode_photo(bytes);
+    if let Err(e) = &decoded {
+        eprintln!("OpenRB-338: photo of {name}: {e}; drawn from its SVG");
+    }
+    let image = decoded.ok().map(std::sync::Arc::new);
+    images.insert(name.to_owned(), image.clone());
+    image
+}
+
+/// The PNG `bytes` as an image, scaled down to [`PHOTO_MAX_SIDE`] if larger.
+fn decode_photo(bytes: &[u8]) -> Result<egui::ColorImage, image::ImageError> {
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?;
+    let decoded = if decoded.width().max(decoded.height()) > PHOTO_MAX_SIDE {
+        decoded.resize(
+            PHOTO_MAX_SIDE,
+            PHOTO_MAX_SIDE,
+            image::imageops::FilterType::Lanczos3,
+        )
+    } else {
+        decoded
+    };
+    let rgba = decoded.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        rgba.as_raw(),
+    ))
 }
 
 /// The part names asked for that no art has, in this process.
@@ -222,6 +291,26 @@ mod tests {
             // the pointer turns about the canvas's center: the art centers the knob
             assert_eq!((a.cx * 2.0, a.cy * 2.0), (a.w, a.h), "{}", a.name);
         }
+    }
+
+    /// The photo skin's images are a set of their own beside the generated parts: each names
+    /// a part of the embedded set and decodes within the texture limit.
+    #[test]
+    fn the_photos_name_parts_and_decode() {
+        assert!(!PHOTOS.is_empty());
+        assert!(PHOTOS.windows(2).all(|w| w[0].0 < w[1].0));
+        let set = PartSet::photo();
+        for &(name, bytes) in PHOTOS {
+            assert!(part(name).is_some(), "{name} is not a part");
+            assert_eq!(set.photo_png(name), Some(bytes));
+            let photo = decode_photo(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let side = photo.size[0].max(photo.size[1]);
+            assert!(side > 0 && side <= PHOTO_MAX_SIDE as usize, "{name}");
+        }
+        assert!(set.photo_png("bg_tb303").is_some());
+        assert!(set.photo_png("nope").is_none());
+        // the other sets have none
+        assert!(PartSet::embedded().photo_png("bg_tb303").is_none());
     }
 
     #[test]

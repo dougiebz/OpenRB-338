@@ -1464,8 +1464,9 @@ are pixel-identical):
   (`OrbParams::set_mod`, embedded in the state). An editor that opens on a state's mod names a
   copy of its bytes in the temporary folder (`OpenRB-338/mods/<sha256>.rbm`), or the file an
   editor of the process chose, for the 808's mod window and Mods > Info. The editor has no
-  View menu and no classic skin: View > Classic / Modern is the standalone app's only (task-267,
-  docs/ui_spec.md section 21; the Theme Viewer of task-187 is gone).
+  View menu and shows the photo skin (docs/ui_spec.md section 22): View > Classic / Modern /
+  Photo is the standalone app's only (task-267, docs/ui_spec.md section 21; the Theme Viewer of
+  task-187 is gone).
 - **No keyboard** (the user, 2026-11-16): hosts take keys from plugin windows, and the 303
   plugins surveyed (task-185) have no shortcuts. The editor acts on no key: no menu
   accelerators (no shortcut texts in the menus), no Program Synth / Select Patterns modes in

@@ -384,7 +384,7 @@ fn the_options_menu_has_no_mode_items() {
 
 /// task-267: the themes are the standalone app's only. The plugin's bar has no View menu, its
 /// Mods menu no Theme Viewer (removed), and the View > Classic command does nothing in the plugin:
-/// the editor keeps the modern skin.
+/// the editor keeps the photo skin, its look.
 #[test]
 fn the_plugin_has_no_themes() {
     let mut h = Harness::new(with("303_accent0"));
@@ -401,7 +401,12 @@ fn the_plugin_has_no_themes() {
         orb_ui::settings::Theme::Classic,
     ));
     h.frame(vec![]);
-    assert_eq!(h.app.theme(), orb_ui::settings::Theme::Modern);
+    assert_eq!(h.app.theme(), orb_ui::settings::Theme::Photo);
+    let photo = orb_ui::skin::svg::photo();
+    assert!(std::ptr::addr_eq(
+        std::sync::Arc::as_ptr(&skin),
+        std::sync::Arc::as_ptr(&photo)
+    ));
     assert!(std::sync::Arc::ptr_eq(h.app.skin(), &skin));
 }
 

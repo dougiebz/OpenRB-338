@@ -7,7 +7,7 @@
 //! - The same input gives the same panel state in the modern and the classic skin, one test per
 //!   control kind.
 //! - A mod's bitmaps fall back one by one; a set at 2x composes the 1x image upscaled.
-//! - View > Classic / Modern switches the main window's skin and is kept in the settings.
+//! - View > Classic / Modern / Photo switches the main window's skin and is kept in the settings.
 //!
 //! Everything uses the embedded standard mod; the third-party collection's test is gated on
 //! `ORB_THIRDPARTY_MODS_DIR`.
@@ -1089,16 +1089,19 @@ fn temp_settings(text: Option<&str>) -> (tempfile::TempDir, PathBuf) {
     (dir, file)
 }
 
-/// View > Classic / Modern switches the main window's skin, saves the choice (`theme`) and the
-/// next run takes it; Modern is the default; the classic skin follows the kit. The menu has the
-/// two radio items directly in View (the user's review, 2026-11-21): no Themes submenu.
+/// View > Classic / Modern / Photo switches the main window's skin, saves the choice (`theme`)
+/// and the next run takes it; Photo is the default; the classic skin follows the kit. The menu
+/// has the radio items directly in View (the user's review, 2026-11-21): no Themes submenu.
 #[test]
 fn view_menu_switches_and_is_kept() {
+    let modern_ptr = Arc::as_ptr(&orb_ui::skin::svg::modern()) as *const u8;
+    let photo_ptr = Arc::as_ptr(&orb_ui::skin::svg::photo()) as *const u8;
     let (_dir, file) = temp_settings(None);
     let mut h = Harness::new(None);
     h.app.settings = Settings::load_from(&file);
-    assert_eq!(h.app.theme(), Theme::Modern);
-    let modern_ptr = Arc::as_ptr(h.app.skin()) as *const u8;
+    assert_eq!(h.app.theme(), Theme::Photo);
+    h.frame(vec![]);
+    assert_eq!(Arc::as_ptr(h.app.skin()) as *const u8, photo_ptr);
     h.app.command(Cmd::SetTheme(Theme::Classic));
     h.frame(vec![]);
     assert!(
@@ -1123,6 +1126,17 @@ fn view_menu_switches_and_is_kept() {
     h.frame(vec![]);
     assert_eq!(Arc::as_ptr(h.app.skin()) as *const u8, modern_ptr);
     assert_eq!(Settings::load_from(&file).theme, Theme::Modern);
+    // a new run with Modern saved starts modern, as before Photo existed
+    let mut h = Harness::new(None);
+    h.app.settings = Settings::load_from(&file);
+    h.frame(vec![]);
+    assert_eq!(Arc::as_ptr(h.app.skin()) as *const u8, modern_ptr);
+    // Photo: its skin, saved as "photo"
+    h.app.command(Cmd::SetTheme(Theme::Photo));
+    h.frame(vec![]);
+    assert_eq!(Arc::as_ptr(h.app.skin()) as *const u8, photo_ptr);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("theme = \"photo\""), "{text}");
     // a new run with Classic saved starts classic
     let mut s = Settings::load_from(&file);
     s.set_theme(Theme::Classic);
@@ -1200,7 +1214,7 @@ fn the_switch_crossfades_both_ways_and_reverses_from_the_current_alpha() {
 }
 
 /// An old settings file of the Theme Viewer's time (`theme_viewer_filter`) still loads, with
-/// its other keys, the theme Modern; a save drops the old key and writes `theme`.
+/// its other keys, the default theme (Photo); a save drops the old key and writes `theme`.
 #[test]
 fn an_old_settings_file_loads() {
     let (_dir, file) = temp_settings(Some(
@@ -1208,7 +1222,7 @@ fn an_old_settings_file_loads() {
     ));
     let mut s = Settings::load_from(&file);
     assert!(!s.startup_sound);
-    assert_eq!(s.theme, Theme::Modern);
+    assert_eq!(s.theme, Theme::Photo);
     s.set_theme(Theme::Classic);
     s.save().unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
@@ -1218,7 +1232,12 @@ fn an_old_settings_file_loads() {
     assert!(!s.startup_sound);
     // a value it does not know is skipped
     let (_dir, file) = temp_settings(Some("theme = \"neon\"\n"));
+    assert_eq!(Settings::load_from(&file).theme, Theme::Photo);
+    // the values saved before Photo existed load as they were
+    let (_dir, file) = temp_settings(Some("theme = \"modern\"\n"));
     assert_eq!(Settings::load_from(&file).theme, Theme::Modern);
+    let (_dir, file) = temp_settings(Some("theme = \"classic\"\n"));
+    assert_eq!(Settings::load_from(&file).theme, Theme::Classic);
 }
 
 /// The embedded standard mod repacked with `change` applied to its files, under another name.

@@ -4,8 +4,9 @@
 //! It is a TOML file (task-107) with the keys `songs_dir` and `mods_dir` (paths, absent when
 //! unset), `recent` (an array of paths, newest first), `last_song_dir` and `last_mod_dir`
 //! (paths, absent until a file is chosen: the folder of the last song chosen in Open, Save As
-//! or Export, and of the last mod; task-144), `startup_sound` (a bool), `theme` (`"modern"`,
-//! the default, or `"classic"`: the main window's skin, View > Classic / Modern, task-267; the old
+//! or Export, and of the last mod; task-144), `startup_sound` (a bool), `theme` (`"photo"`,
+//! the default, `"modern"` or `"classic"`: the main window's skin, View > Classic / Modern /
+//! Photo, task-267; the old
 //! `theme_viewer_filter` of the removed Theme Viewer is ignored and dropped at the next save),
 //! `pattern_editor_303_1_pos` and `pattern_editor_303_2_pos` (two integers each, the 303-1 and
 //! 303-2 pattern editor windows' left top in points, absent until the window is moved; the
@@ -141,15 +142,17 @@ impl AudioChoice {
 const AUDIO_BUFFERS: std::ops::RangeInclusive<i64> = 16..=65536;
 const AUDIO_RATES: std::ops::RangeInclusive<i64> = 8000..=768_000;
 
-/// The look of the main window's panel (View > Classic / Modern, task-267): the standalone app's
-/// only.
+/// The look of the main window's panel (View > Classic / Modern / Photo, task-267). The
+/// plugin's editor shows Photo whatever the setting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     /// The SVG panel (`skin::svg::modern`).
-    #[default]
     Modern,
     /// The original's panel from the kit's bitmaps (`skin::classic`).
     Classic,
+    /// The SVG panel with photographs standing in for its parts (`skin::svg::photo`).
+    #[default]
+    Photo,
 }
 
 impl Theme {
@@ -158,6 +161,7 @@ impl Theme {
         match self {
             Theme::Modern => "modern",
             Theme::Classic => "classic",
+            Theme::Photo => "photo",
         }
     }
 
@@ -165,13 +169,14 @@ impl Theme {
         match s {
             "modern" => Some(Theme::Modern),
             "classic" => Some(Theme::Classic),
+            "photo" => Some(Theme::Photo),
             _ => None,
         }
     }
 
-    /// The skin the page's query asks for (`?skin=classic` or `?skin=modern`, task-326): none
-    /// without the parameter, an error with the value when it is neither. The first `skin`
-    /// parameter counts.
+    /// The skin the page's query asks for (`?skin=classic`, `?skin=modern` or `?skin=photo`,
+    /// task-326): none without the parameter, an error with the value when it is none of them. The
+    /// first `skin` parameter counts.
     pub fn from_query(query: &str) -> Result<Option<Self>, String> {
         for pair in query.trim_start_matches('?').split('&') {
             if let Some(v) = pair.strip_prefix("skin=") {
@@ -197,6 +202,7 @@ mod skin_query_tests {
             Theme::from_query("skin=classic&skin=modern"),
             Ok(Some(Theme::Classic))
         );
+        assert_eq!(Theme::from_query("?skin=photo"), Ok(Some(Theme::Photo)));
         assert_eq!(Theme::from_query("?song=a"), Ok(None));
         assert_eq!(Theme::from_query(""), Ok(None));
         assert_eq!(Theme::from_query("?skin=Classic"), Err("Classic".into()));
@@ -226,8 +232,8 @@ pub struct Settings {
     /// to file name. Stored as the table `preferred_mods`. Names are compared ignoring ASCII
     /// case ([`Settings::preferred_mod`]).
     pub preferred_mods: BTreeMap<String, String>,
-    /// The main window's skin (View > Classic / Modern, task-267). Stored as the string `theme`,
-    /// `"modern"` (the default) or `"classic"`; another value is skipped.
+    /// The main window's skin (View > Classic / Modern / Photo, task-267). Stored as the string
+    /// `theme`, `"photo"` (the default), `"modern"` or `"classic"`; another value is skipped.
     pub theme: Theme,
     /// The 303-1 pattern editor window's left top in points (tasks 274 and 290), `None` until
     /// it is moved. Stored as the array `pattern_editor_303_1_pos`; the plugin neither reads
@@ -310,7 +316,7 @@ impl Default for Settings {
             last_song_dir: None,
             last_mod_dir: None,
             preferred_mods: BTreeMap::new(),
-            theme: Theme::Modern,
+            theme: Theme::Photo,
             pattern_editor_303_1_pos: None,
             pattern_editor_303_2_pos: None,
             pattern_editor_808_pos: None,
