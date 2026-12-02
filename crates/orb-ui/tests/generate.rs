@@ -94,6 +94,26 @@ fn generate_all_four_rows_writes_every_row_and_sets_a_style_tempo() {
 }
 
 #[test]
+fn the_generated_sound_reaches_controls_the_panel_has() {
+    let mut h = Harness::new(8);
+    for st in stylegen::styles() {
+        let set = stylegen::gen_settings(st, &mut h.app.rng);
+        for (id, _) in &set.controls {
+            assert!(h.app.panel.has_control(id), "{}: {id}", st.id);
+        }
+    }
+    h.style("techno");
+    h.app.command(Cmd::GenerateRows);
+    h.frame(vec![]);
+    // the levels stay audible
+    for c in 1..=4 {
+        let v = orb_ui::behavior::fader_send(h.app.panel.fader(&format!("mixer{c}.level")));
+        assert!(v >= 70, "mixer{c} level {v}");
+    }
+    assert!(orb_ui::behavior::knob_send(h.app.panel.knob("tr909.bd_level")) >= 48);
+}
+
+#[test]
 fn ctrl_or_cmd_r_generates_all_four_rows() {
     let mut h = Harness::new(6);
     let before: Vec<Vec<u8>> = (0..4).map(|r| h.pattern(r, 0)).collect();

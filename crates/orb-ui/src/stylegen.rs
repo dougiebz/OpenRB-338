@@ -79,6 +79,37 @@ pub struct Style {
     knobs303: [Knobs303; 2],
     tr808: Drum,
     tr909: Drum,
+    /// The drum machines' knobs at the start of a song, by control id.
+    knobs808: HashMap<String, Quantiles>,
+    knobs909: HashMap<String, Quantiles>,
+    fx: Fx,
+}
+
+/// The mixer and the effects in pattern mode.
+#[derive(Debug, Deserialize)]
+struct Fx {
+    delay_on: f64,
+    delay_steps: Vec<(i32, f64)>,
+    delay_triplet: f64,
+    delay_feedback: Quantiles,
+    dist_on: f64,
+    dist_amount: Quantiles,
+    /// Where the PCF and the compressor sit: "off", "master" (the compressor only) or a row.
+    pcf: Vec<(String, f64)>,
+    pcf_pattern: Vec<(i32, f64)>,
+    comp: Vec<(String, f64)>,
+    /// Per channel (303-1, 303-2, 808, 909): the level, the delay send, the distortion send.
+    level: [Quantiles; 4],
+    delay_send: [Quantiles; 4],
+    dist_send: [f64; 4],
+}
+
+/// The mixer channel of a row name of the analysis ("303-1" .. "909").
+fn channel_of(name: &str) -> Option<u8> {
+    ["303-1", "303-2", "808", "909"]
+        .iter()
+        .position(|&c| c == name)
+        .map(|c| c as u8)
 }
 
 #[derive(Debug, Deserialize)]
@@ -445,6 +476,9 @@ pub struct Settings {
     pub knobs: [[(&'static str, u8); 5]; 2],
     /// Per 303: the square wave (else saw).
     pub square: [bool; 2],
+    /// The drum machines' knobs, the mixer and the effects: (control id, value 0..=127, or
+    /// the number for a display such as `delay.steps`, or 0/1 for a switch).
+    pub controls: Vec<(String, i32)>,
 }
 
 /// Settings drawn from the style's ranges. The 303s' tuning is left alone (a drawn tuning
@@ -481,12 +515,88 @@ pub fn gen_settings(style: &Style, rng: &mut Rng) -> Settings {
         ];
         square[k] = rng.chance(s.square);
     }
+    let controls = gen_controls(style, rng);
     Settings {
         tempo,
         shuffle,
         knobs,
         square,
+        controls,
     }
+}
+
+/// The drum machines' knobs, the mixer and the effects of a style (in sorted order, so a seed
+/// gives the same settings).
+fn gen_controls(style: &Style, rng: &mut Rng) -> Vec<(String, i32)> {
+    let mut out: Vec<(String, i32)> = Vec::new();
+    let val = |q: &Quantiles, rng: &mut Rng, lo: f64, hi: f64| {
+        draw(q, rng, lo, hi).round().clamp(0.0, 127.0) as i32
+    };
+    for table in [&style.knobs808, &style.knobs909] {
+        let mut ids: Vec<&String> = table.keys().collect();
+        ids.sort();
+        for id in ids {
+            let mut v = val(&table[id], rng, 0.25, 0.9);
+            // a level knob turned down silences its drum: keep it audible
+            if id.ends_with("_level") {
+                v = v.max(48);
+            }
+            out.push((id.clone(), v));
+        }
+    }
+    let fx = &style.fx;
+    // the mixer: every channel's level and delay send, its distortion send on or off
+    for c in 0..4 {
+        let level = val(&fx.level[c], rng, 0.3, 0.95).max(70);
+        out.push((format!("mixer{}.level", c + 1), level));
+        out.push((
+            format!("mixer{}.delay", c + 1),
+            val(&fx.delay_send[c], rng, 0.1, 0.9),
+        ));
+        out.push((
+            format!("mixer{}.dist", c + 1),
+            rng.chance(fx.dist_send[c]) as i32,
+        ));
+    }
+    // the delay and the distortion
+    out.push(("delay.on".into(), rng.chance(fx.delay_on) as i32));
+    out.push((
+        "delay.steps".into(),
+        pick(&fx.delay_steps, rng).unwrap_or(3).clamp(1, 32),
+    ));
+    out.push(("delay.triplet".into(), rng.chance(fx.delay_triplet) as i32));
+    out.push((
+        "delay.feedback".into(),
+        val(&fx.delay_feedback, rng, 0.1, 0.9).min(100),
+    ));
+    out.push(("dist.on".into(), rng.chance(fx.dist_on) as i32));
+    out.push(("dist.amount".into(), val(&fx.dist_amount, rng, 0.1, 0.9)));
+    // the PCF: on a row or off; the compressor: on the master, on a row or off
+    let pcf: Vec<(&str, f64)> = fx.pcf.iter().map(|(k, w)| (k.as_str(), *w)).collect();
+    match pick(&pcf, rng).and_then(channel_of) {
+        Some(c) => {
+            out.push(("mixer.pcf_id".into(), c as i32 + 1));
+            out.push(("pcf.on".into(), 1));
+            out.push((
+                "pcf.pattern".into(),
+                pick(&fx.pcf_pattern, rng).unwrap_or(0).clamp(0, 54),
+            ));
+        }
+        None => out.push(("mixer.pcf_id".into(), 0)),
+    }
+    let comp: Vec<(&str, f64)> = fx.comp.iter().map(|(k, w)| (k.as_str(), *w)).collect();
+    match pick(&comp, rng) {
+        Some("master") => {
+            out.push(("mixer.comp_id".into(), 1));
+            out.push(("comp.on".into(), 1));
+        }
+        Some(k) if channel_of(k).is_some() => {
+            out.push(("mixer.comp_id".into(), channel_of(k).unwrap() as i32 + 2));
+            out.push(("comp.on".into(), 1));
+        }
+        _ => out.push(("mixer.comp_id".into(), 0)),
+    }
+    out
 }
 
 #[cfg(test)]
@@ -608,6 +718,22 @@ mod tests {
         );
         for st in styles() {
             let s = gen_settings(st, &mut rng);
+            assert!(
+                s.controls.iter().any(|(id, _)| id == "tr909.bd_level"),
+                "{}",
+                st.id
+            );
+            assert!(
+                s.controls.iter().any(|(id, _)| id == "mixer4.level"),
+                "{}",
+                st.id
+            );
+            for (id, v) in &s.controls {
+                assert!((0..=127).contains(v), "{id} {v}");
+                if id.ends_with("_level") || id.ends_with(".level") {
+                    assert!(*v >= 48, "{id} audible: {v}");
+                }
+            }
             assert!((20..=500).contains(&s.tempo));
             for k in s.knobs {
                 assert!(k.iter().all(|(_, v)| *v <= 127));

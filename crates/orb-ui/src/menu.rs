@@ -1793,9 +1793,11 @@ impl App {
     }
 
     /// Generate > Generate All Four Rows (this fork's addition): the selected pattern of every
-    /// row gets a new pattern in the chosen style, and the tempo, the shuffle and the 303s'
-    /// cutoff, resonance, env mod, decay, accent and waveform are set from the style. Undo
-    /// puts back the last row's pattern only.
+    /// row gets a new pattern in the chosen style, and the sound is set from the style: the
+    /// tempo, the shuffle, the 303s' cutoff, resonance, env mod, decay, accent and waveform, the
+    /// drum machines' knobs (not the 808's slot switches), the mixer's levels and sends, the
+    /// delay, the distortion, the PCF and the compressor. Undo puts back the last row's pattern
+    /// only.
     pub fn generate_rows(&mut self) {
         if self.pattern_target().is_none() {
             return;
@@ -1825,6 +1827,10 @@ impl App {
             }
             self.panel
                 .set_switch(&format!("tb303_{}.wave", k + 1), set.square[k] as u8);
+        }
+        // the drum machines' knobs, the mixer and the effects
+        for (id, v) in &set.controls {
+            self.panel.set_value(id, *v);
         }
         if let Some(link) = &mut self.link {
             link.forward(&mut self.panel);
