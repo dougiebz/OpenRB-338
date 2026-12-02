@@ -2534,7 +2534,12 @@ impl App {
             if r.clicked() {
                 *cmd = Some(Cmd::GeneratePattern);
             }
-            let r = item_if(ui, song, "Generate All Four Rows", None);
+            let r = item_if(
+                ui,
+                song,
+                "Generate All Four Rows",
+                key(&shortcuts::GENERATE_ROWS),
+            );
             let r = r.on_hover_text(
                 "New patterns for both 303s, the 808 and the 909, with tempo, shuffle and 303 knobs.",
             );

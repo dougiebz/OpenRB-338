@@ -92,3 +92,22 @@ fn generate_all_four_rows_writes_every_row_and_sets_a_style_tempo() {
     let bpm = h.app.panel.transport.tempo / 1000;
     assert!((140..=200).contains(&bpm), "drum and bass tempo {bpm}");
 }
+
+#[test]
+fn ctrl_or_cmd_r_generates_all_four_rows() {
+    let mut h = Harness::new(6);
+    let before: Vec<Vec<u8>> = (0..4).map(|r| h.pattern(r, 0)).collect();
+    let e = |pressed| Event::Key {
+        key: egui::Key::R,
+        physical_key: Some(egui::Key::R),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    h.frame(vec![e(true)]);
+    h.frame(vec![e(false)]);
+    for (r, b) in before.iter().enumerate() {
+        assert_ne!(&h.pattern(r, 0), b, "row {r}");
+    }
+    assert_eq!(h.app.undo_name(), Some("Generate All Four Rows"));
+}

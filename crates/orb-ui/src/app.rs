@@ -1612,6 +1612,9 @@ impl App {
         if shortcuts::consume(ui, &shortcuts::RANDOMIZE_303) {
             self.command(Cmd::Randomize303);
         }
+        if shortcuts::consume(ui, &shortcuts::GENERATE_ROWS) {
+            self.command(Cmd::GenerateRows);
+        }
         let text_selected = ui
             .ctx()
             .plugin_opt::<LabelSelectionState>()
