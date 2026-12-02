@@ -2089,3 +2089,110 @@ sends nothing.
 **Not checked:** a real host. Whether REAPER, Bitwig and the others record or route the output,
 and whether each delays it by the plugin's latency as it does the audio, is the user's check
 (task-332 AC 5; no REAPER test was written).
+
+## 15. ReBirth's effects as plugins of their own (task-351; CLAP and AU: this fork's addition)
+
+Task-351's design, built on this fork's branch `feat/fx-plugins`; the fork adds the CLAP and
+Audio Unit exports. ReBirth's four effects are four more plugins in the same library, so the
+same `OpenRB-338.vst3` and `OpenRB-338.clap` bundles (and the one `OpenRB-338.component`) hold
+them beside the instrument: one build, one install. The instrument's audio, parameters, ids
+and state do not change (`tests/param_ids.txt`, `corpus_golden`).
+
+| Plugin | VST3 class id | CLAP id | Audio Unit | VST3 category; CLAP features |
+|---|---|---|---|---|
+| OpenRB-338 PCF | `458ADBAD-2D30-41F1-8BBB-EE273BCFF774` | `io.github.pingw33n.openrb-338.pcf` | `aufx RbPc Orb3` | Fx\|Filter; audio-effect, filter, stereo |
+| OpenRB-338 Delay | `CB95E540-3CB5-42EE-AE8E-0C49B8E99182` | `io.github.pingw33n.openrb-338.delay` | `aufx RbDl Orb3` | Fx\|Delay; audio-effect, delay, stereo |
+| OpenRB-338 Distortion | `FB3737F1-65EB-41C2-8C74-10030E6EEAFE` | `io.github.pingw33n.openrb-338.distortion` | `aufx RbDs Orb3` | Fx\|Distortion; audio-effect, distortion, stereo |
+| OpenRB-338 Compressor | `DC4FF8A1-939D-4139-B615-33A5BA30CC80` | `io.github.pingw33n.openrb-338.compressor` | `aufx RbCm Orb3` | Fx\|Dynamics; audio-effect, compressor, stereo |
+
+The class ids were made once (Python's `uuid.uuid4`, 2026-12-01; `src/fx/mod.rs`). The library
+exports the instrument first, then the four in this order (`nice_export_vst3!` and
+`nice_export_clap!` take several plugin types). Each has a stereo input and a stereo output, no
+MIDI, and reports its latency: 64 samples at 44.1 kHz, 142 at 48 kHz.
+
+**Parameters.** Each plugin's parameters are the effect's controllers with the instrument's
+ranges, defaults, names and texts (section 3), under ids of their own: `fx<device>c<controller>`
+(`fx7c0`..`fx7c6` the PCF, `fx5c0`..`fx5c4` the delay, `fx6c0`..`fx6c2` the distortion,
+`fx8c0`..`fx8c2` the compressor), so no id is shared by two of the five plugins. The delay has
+one more, `fx5send` "Delay Send" (0..127, default 127): ReBirth's channel send knob. The meter
+bytes are not parameters. The state is the parameters alone. Once released, these ids follow
+the state rule and never change (`src/fx/tests.rs` lists them).
+
+**The DSP** is the engine's own (`orb_engine::pcf`, `delay`, `dist`, `comp`), at 44.1 kHz in
+64-frame blocks (`src/fx/dsp.rs`). Before each block the changed parameters are set on the effect
+(its controller messages, as the panel's), and every 16th block the effects' meter update runs
+and the delay's send gain is taken, as the mixer update does; the meter index advances by 23 a
+block. At other host rates the input is resampled to 44.1 kHz with the instrument's windowed-sinc
+kernel (`resample::weights`) and the output back with the same kernel; the output is the
+effect's signal `L` host frames late, `L = W_down + ceil((W_up + 64) * rate / 44100) + 2`, the
+reported latency (142 at 48 kHz).
+
+**Stereo.**
+- PCF, distortion and compressor: two independent copies, one per side. A mono input (L = R, as
+  the instrument's per-device outputs carry) gives on each side the engine's mono effect, sample
+  for sample. ReBirth's compressor on the master is linked (one detector over both sides); the
+  plugin's two copies are not, so on a stereo master it differs where the sides differ.
+- Delay: the dry stereo input passes unchanged; the mono mix `(L + R) / 2` of the input, times
+  the send gain `T[127] * T[send] + 1e-6` (the mixer's 0x10012CCD for a channel at full level),
+  feeds ReBirth's mono send bus, and the delay adds its return, panned by its Pan, to the output.
+  `(L + R) / 2` makes a mono input the send bus's input itself, so a mono input gives ReBirth's
+  send and return for a channel at level 127 with the same send.
+
+**Host sync.** As the instrument's (section 8): each call records the host's transport; block `m`
+reads the record in force at its first input frame. The tempo is the host's (BPM*1000; 120 BPM
+when the host reports none): the delay's time in steps follows it. While the host plays with a
+position, the clock is the host's tick (192 a quarter note) plus one block at the tempo, as the
+note-mode clock gives the instrument's PCF (section 9.5), so the PCF's 55 patterns follow the
+host's position, seeks and loops; otherwise the clock runs on at the tempo from where it was.
+
+**The editor** (`src/fx/editor.rs`) shows the effect's section of the modern skin's panel
+(`pcf.bg`, `delay.bg`, `dist.bg`, `comp.bg`) at three times its size, drawn by the skin and played
+with the panel's own control behavior (`orb_ui::model::Panel`: the knob and fader drags, the
+switches, the arrows), under a menu bar with Help > About (the name, the version, the project
+page). The delay's Send is a slider under its section. The meters are not shown.
+
+**Rebuilding ReBirth's chain in a DAW** so that it sounds the same:
+- Take the instrument's per-device outputs (section 13) and turn the device's inserts and its
+  delay send off inside the instrument (or take its channel out of the Mix with Options > Output
+  Routing).
+- On a channel's track the inserts go in ReBirth's order: Distortion, then PCF, then Compressor.
+- The channel level and pan go on the DAW's fader and pan. Pan the dry signal before the Delay:
+  in ReBirth the echoes follow the delay's pan, not the channel's. For one delay shared by
+  several channels, put the Delay on a bus fed by the tracks' sends.
+- Put the Compressor on the DAW's master bus to stand in for ReBirth's master compressor.
+- Known differences, inaudible: the level and pan curves are the DAW's; the PCF's 64-frame block
+  clock may be offset by up to 63 frames from the instrument's; parameter changes take effect at
+  the next 64-frame block; at other rates the resampling; the master compressor is not linked.
+
+**Audio Unit** (this fork's; `crates/orb-plugin/au/CMakeLists.txt`,
+`scripts/package-plugin-au-macos.sh`). clap-wrapper's build helper makes one component for the
+whole CLAP, with one AudioComponents entry per plugin, each opening its plugin by index; it takes
+the type from the plugin's first CLAP feature (aumu, aufx). Given one subtype for a CLAP of
+several plugins it would give all five the same codes and fail on the duplicate, and nice-plug's
+CLAP entry has no `clap.plugin-factory-info-as-auv2.draft0` factory to name each subtype, so the
+CMake call passes the manufacturer only and the script sets the permanent subtypes in the
+component's Info.plist after the build, by entry name: `aumu Rb38 Orb3` for the instrument as
+before, and the effects' codes above. The workflow `plugin-au-macos.yml` runs `auval` on all
+five. Not yet run on a Mac.
+
+**Tests.** `src/fx/dsp/tests.rs`: at 44.1 kHz a mono input through each plugin equals, 64 frames
+late, the engine's effect driven as the mixer drives it, sample for sample (the inserts on each
+side, the delay's dry input plus its return); a stereo input gives each side its own effect; the
+delay echoes `(L + R) / 2` and passes the dry input, and off it passes the input unchanged; the
+clock takes the host's tick and tempo; the output does not depend on the call sizes (44.1 and
+48 kHz); at 48 kHz the output is the engine's effect of the same input read through an
+independent long windowed sinc, within -55 dB (PCF), -90 dB (delay), -48 dB (distortion, whose
+harmonics above 20 kHz the conversions remove) and -120 dB (compressor) of difference RMS
+(measured -58.8, -96.4, -52.4 and -135.1). `src/fx/tests.rs`: the parameter ids are fixed and
+unique across the five plugins, the parameters are the instrument's controllers, every plugin has
+its own names and ids, the sections hold their controls. `tests/fx_plugins.rs`: the CLAP factory
+of the built library has the five plugins in order with their ids and stereo ports, and each
+effect's state round-trips (values set by the host's parameter events, saved, loaded into a new
+instance, saved again to the same bytes). clap-validator 0.4.1 on the Windows build of the
+library (2026-12-01): 192 tests over the five plugins, 155 passed, 0 failed, 37 skipped. Its
+process tests found the PCF's filter decaying into subnormal values on silence; the plugins'
+output flushes a subnormal sample to zero (`fx::dsp::flush`), which changes no other value.
+
+**Not done** (task-351's REAPER part): the test songs, the `tools/` script that turns a song into
+a REAPER project with the effect plugins, the opt-in REAPER comparison and the user's listening
+check.
