@@ -158,6 +158,8 @@ pub struct App {
     /// The random numbers of Edit > Randomize 303 Pattern ([`crate::random303`]); a test may
     /// seed it.
     pub rng: crate::random303::Rng,
+    /// The style of the Generate menu: an index of [`crate::stylegen::styles`] (0, Any).
+    pub gen_style: usize,
     /// The 303 pattern editors' windows, by 303 (Edit > 303-1 and 303-2 Pattern Editor...,
     /// tasks 274 and 290).
     pub(crate) editors: [crate::pattern_editor::Editor; 2],
@@ -328,6 +330,7 @@ impl App {
             clip_text: None,
             undo: None,
             rng: crate::random303::Rng::from_entropy(),
+            gen_style: 0,
             editors: [
                 crate::pattern_editor::Editor::new(0),
                 crate::pattern_editor::Editor::new(1),

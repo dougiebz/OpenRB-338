@@ -171,6 +171,12 @@ pub enum Cmd {
     ClearPattern,
     /// Edit > Randomize 303 Pattern, Ctrl/Cmd+B ([`App::randomize_303`]; this fork's addition).
     Randomize303,
+    /// Generate > a style ([`crate::stylegen::styles`] index; this fork's addition).
+    GenStyle(usize),
+    /// Generate > Generate Pattern ([`App::generate_pattern`]; this fork's addition).
+    GeneratePattern,
+    /// Generate > Generate All Four Rows ([`App::generate_rows`]; this fork's addition).
+    GenerateRows,
     /// Edit > Initialize Loop from Pattern Mode, the original's command 306 (song mode only;
     /// [`App::init_from_pattern`], task-306).
     InitLoop,
@@ -1457,6 +1463,9 @@ impl App {
             Cmd::DuplicatePattern => self.duplicate_pattern(),
             Cmd::ClearPattern => self.clear_pattern(),
             Cmd::Randomize303 => self.randomize_303(),
+            Cmd::GenStyle(i) => self.gen_style = i,
+            Cmd::GeneratePattern => self.generate_pattern(),
+            Cmd::GenerateRows => self.generate_rows(),
             Cmd::InitLoop => self.init_from_pattern(false),
             Cmd::InitSong => {
                 if self.can_init() {
@@ -1759,6 +1768,69 @@ impl App {
         let bytes = crate::random303::randomize(link.pattern(r, p), &mut self.rng);
         self.write_pattern(r, p, &bytes, "Randomize 303 Pattern");
         self.status = Some(format!("{}: {} randomized", ROW_NAMES[r], pattern_name(p)));
+    }
+
+    /// Generate > Generate Pattern (this fork's addition): the target pattern
+    /// ([`App::pattern_target`]) gets a new pattern in the chosen style
+    /// ([`crate::stylegen`]). One write with Undo, as Randomize 303 Pattern.
+    pub fn generate_pattern(&mut self) {
+        let Some((r, p)) = self.pattern_target() else {
+            return;
+        };
+        let style = &crate::stylegen::styles()[self.gen_style];
+        let shuffle = crate::stylegen::shuffle_flag(style, &mut self.rng);
+        let bytes = gen_row(style, r, shuffle, &mut self.rng);
+        self.write_pattern(r, p, &bytes, "Generate Pattern");
+        self.status = Some(format!(
+            "{}: {} generated ({})",
+            ROW_NAMES[r],
+            pattern_name(p),
+            style.name
+        ));
+    }
+
+    /// Generate > Generate All Four Rows (this fork's addition): the selected pattern of every
+    /// row gets a new pattern in the chosen style, and the tempo, the shuffle and the 303s'
+    /// cutoff, resonance, env mod, decay, accent and waveform are set from the style. Undo
+    /// puts back the last row's pattern only.
+    pub fn generate_rows(&mut self) {
+        if self.pattern_target().is_none() {
+            return;
+        }
+        let style = &crate::stylegen::styles()[self.gen_style];
+        let set = crate::stylegen::gen_settings(style, &mut self.rng);
+        for r in 0..4 {
+            let p = self.panel.rows[r].pattern;
+            let shuffle = set.shuffle.is_some()
+                && crate::stylegen::shuffle_flag_in_song(style, &mut self.rng);
+            let bytes = gen_row(style, r, shuffle, &mut self.rng);
+            self.write_pattern(r, p, &bytes, "Generate All Four Rows");
+        }
+        self.panel.set_tempo(set.tempo as i32 * 1000);
+        if let Some(a) = set.shuffle {
+            self.panel.set_knob(
+                "transport.shuffle",
+                crate::behavior::knob_from_engine(a as i32),
+            );
+        }
+        for k in 0..2 {
+            for (name, v) in set.knobs[k] {
+                self.panel.set_knob(
+                    &format!("tb303_{}.{name}", k + 1),
+                    crate::behavior::knob_from_engine(v as i32),
+                );
+            }
+            self.panel
+                .set_switch(&format!("tb303_{}.wave", k + 1), set.square[k] as u8);
+        }
+        if let Some(link) = &mut self.link {
+            link.forward(&mut self.panel);
+        }
+        self.doc.modified = true;
+        self.status = Some(format!(
+            "{}: four rows generated, {} BPM",
+            style.name, set.tempo
+        ));
     }
 
     /// A paste of the system clipboard's `text` (Ctrl/Cmd+V, the standalone's Edit > Paste
@@ -2443,6 +2515,36 @@ impl App {
                 }
             }
         });
+        // this fork's addition: patterns in the style of what ReBirth users made
+        ui.menu_button("Generate", |ui| {
+            let song = self.link.is_some();
+            let style = &crate::stylegen::styles()[self.gen_style];
+            let r = item_if(ui, song, &format!("Generate Pattern ({})", style.name), None);
+            let r = r.on_hover_text("A new pattern for the focused row or pattern editor.");
+            if r.clicked() {
+                *cmd = Some(Cmd::GeneratePattern);
+            }
+            let r = item_if(ui, song, "Generate All Four Rows", None);
+            let r = r.on_hover_text(
+                "New patterns for both 303s, the 808 and the 909, with tempo, shuffle and 303 knobs.",
+            );
+            if r.clicked() {
+                *cmd = Some(Cmd::GenerateRows);
+            }
+            ui.separator();
+            for (i, s) in crate::stylegen::styles().iter().enumerate() {
+                let text = if s.thin {
+                    format!("{} (few songs)", s.name)
+                } else {
+                    s.name.clone()
+                };
+                let r = ui.radio(self.gen_style == i, text);
+                let r = r.on_hover_text(format!("Built from {} songs.", s.songs));
+                if r.clicked() {
+                    *cmd = Some(Cmd::GenStyle(i));
+                }
+            }
+        });
         // the main window's look (task-267): Classic, Modern, Photo and this fork's ReBorn in the
         // standalone app; Photo and ReBorn in a plugin's editor (this fork's, `plugin_theme`)
         ui.menu_button("View", |ui| {
@@ -2678,6 +2780,19 @@ fn item(ui: &mut Ui, text: &str, shortcut: Option<&egui::KeyboardShortcut>) -> b
 }
 
 /// [`item`], enabled or not; its response.
+/// A new pattern of `style` for row `r` (0, 1 the 303s, 2 the 808, 3 the 909).
+fn gen_row(
+    style: &crate::stylegen::Style,
+    r: usize,
+    shuffle: bool,
+    rng: &mut crate::random303::Rng,
+) -> Vec<u8> {
+    match r {
+        0 | 1 => crate::stylegen::gen_303(style, r, shuffle, rng),
+        _ => crate::stylegen::gen_drums(style, r == 3, shuffle, rng),
+    }
+}
+
 fn item_if(
     ui: &mut Ui,
     enabled: bool,
