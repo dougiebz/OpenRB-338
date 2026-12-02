@@ -184,6 +184,9 @@ pub const PLUGIN_MODE_ANGLES: [f32; 3] = [45.0, 90.0, 135.0];
 /// The plugin format's logo part in panel pixels (x, y, w, h): the art's `PLUGIN_LOGO` moved by
 /// the transport's x.
 pub const PLUGIN_LOGO: (f32, f32, f32, f32) = (16.0 + 344.0, 0.0, 112.0, 50.0);
+/// How far left the plugin format's logo moves in this fork's ReBorn look, whose cut at x 456
+/// ([`crate::skin::reborn::SPLIT`]) would go through it: its art reaches past x 471.
+pub const PLUGIN_LOGO_REBORN_SHIFT: f32 = 30.0;
 
 /// A vertical drag on the mode knob moves one mode per this many panel pixels.
 pub const MODE_DRAG_STEP: f32 = 12.0;
@@ -261,7 +264,15 @@ pub const POLL: Duration = Duration::from_millis(50);
 /// bar, which does not scale (task-201), the [`MARGIN_Y`] above and below, and the panel at the
 /// width less the [`MARGIN_X`] left and right.
 pub fn window_height(width: f32) -> f32 {
-    ((width - 2.0 * MARGIN_X) * PANEL_H / PANEL_W).round() + MENU_H + 2.0 * MARGIN_Y
+    window_height_for(width, PANEL)
+}
+
+/// The panel's size in panel pixels (every skin of the original's aspect).
+pub const PANEL: Vec2 = Vec2::new(PANEL_W, PANEL_H);
+
+/// [`window_height`] for a panel of `panel` units (this fork's: the ReBorn panel is wider).
+pub fn window_height_for(width: f32, panel: Vec2) -> f32 {
+    ((width - 2.0 * MARGIN_X) * panel.y / panel.x).round() + MENU_H + 2.0 * MARGIN_Y
 }
 
 /// The area a plugin's panel is fitted in (`View::fit`): the window `win` below the menu bar,
@@ -283,10 +294,22 @@ pub fn corner_rect(panel: Rect) -> Rect {
 /// the larger of the two scales the drag gives, in whole points, with the margins and the
 /// menu bar ([`window_height`]): the panel's exact fit, at least [`min_fit`].
 pub fn corner_size(desired: Vec2) -> Vec2 {
-    let k = ((desired.x - 2.0 * MARGIN_X) / PANEL_W)
-        .max((desired.y - MENU_H - 2.0 * MARGIN_Y) / PANEL_H);
-    let w = ((PANEL_W * k).round() + 2.0 * MARGIN_X).max(min_fit().x);
-    Vec2::new(w, window_height(w))
+    corner_size_for(desired, PANEL)
+}
+
+/// [`corner_size`] for a panel of `panel` units (this fork's: the ReBorn panel is wider).
+pub fn corner_size_for(desired: Vec2, panel: Vec2) -> Vec2 {
+    let k = ((desired.x - 2.0 * MARGIN_X) / panel.x)
+        .max((desired.y - MENU_H - 2.0 * MARGIN_Y) / panel.y);
+    let w = ((panel.x * k).round() + 2.0 * MARGIN_X).max(min_fit_for(panel).x);
+    Vec2::new(w, window_height_for(w, panel))
+}
+
+/// The exact fit of a panel of `panel` units at `k` points per unit (whole points): the
+/// window a change of skin asks for, so the panel keeps its scale (this fork's).
+pub fn fit_at(panel: Vec2, k: f32) -> Vec2 {
+    let w = ((panel.x * k).round() + 2.0 * MARGIN_X).max(min_fit_for(panel).x);
+    Vec2::new(w, window_height_for(w, panel))
 }
 
 /// The smallest exact fit the corner asks for: the narrowest width whose [`window_height`] is
@@ -294,14 +317,19 @@ pub fn corner_size(desired: Vec2) -> Vec2 {
 /// which `adjust_logical` raises a host's size to), so a corner drag never leaves a band:
 /// 598 x 485 (this fork's addition; it was half the panel, 344 x 277, below the minimum).
 pub fn min_fit() -> Vec2 {
+    min_fit_for(PANEL)
+}
+
+/// [`min_fit`] for a panel of `panel` units (this fork's: the ReBorn panel is wider).
+pub fn min_fit_for(panel: Vec2) -> Vec2 {
     use crate::layout::{MIN_WINDOW_H, MIN_WINDOW_W};
-    let k = ((MIN_WINDOW_H - MENU_H - 2.0 * MARGIN_Y) / PANEL_H).max(0.0);
-    let mut w = ((PANEL_W * k).floor() + 2.0 * MARGIN_X).max(MIN_WINDOW_W);
+    let k = ((MIN_WINDOW_H - MENU_H - 2.0 * MARGIN_Y) / panel.y).max(0.0);
+    let mut w = ((panel.x * k).floor() + 2.0 * MARGIN_X).max(MIN_WINDOW_W);
     // the height is rounded: the first whole width that reaches the minimum
-    while window_height(w) < MIN_WINDOW_H {
+    while window_height_for(w, panel) < MIN_WINDOW_H {
         w += 1.0;
     }
-    Vec2::new(w, window_height(w))
+    Vec2::new(w, window_height_for(w, panel))
 }
 
 /// How long a voice's light stays on at least, in seconds (task-202; tuned by eye).
@@ -407,6 +435,8 @@ pub(crate) struct Plugin {
     position: Option<i32>,
     /// The size the corner drag asked for last.
     asked: Option<Vec2>,
+    /// Whether the first frame's look at the window's shape was taken ([`App::plugin_refit`]).
+    fitted: bool,
 }
 
 impl App {
@@ -429,6 +459,7 @@ impl App {
             leds: (false, false),
             position: None,
             asked: None,
+            fitted: false,
         });
         // the song is the plugin's: no startup sound when the editor opens
         app.settled = true;
@@ -585,7 +616,48 @@ impl App {
             crate::app::paint_part(ui, "led_transport_on", view.rect(x, y, w, h));
         }
         ui.ctx().request_repaint_after(POLL);
+        self.plugin_refit(ui);
         self.resize_corner(ui, view);
+    }
+
+    /// After the View menu changed the skin (this fork's Photo / ReBorn): the host is asked for
+    /// the new panel's exact fit at the scale the old panel had in the window, so the panel
+    /// keeps its size on screen and the window grows or shrinks by the grid column. A window
+    /// that was not the old panel's fit (letterboxed) keeps the scale the panel had in it.
+    ///
+    /// Also once, at the first frame: an editor that opens in ReBorn in a window of the photo
+    /// panel's exact fit (a new instance's default size, or a size saved with Photo) is refitted
+    /// as after a change from Photo.
+    pub(crate) fn plugin_refit(&mut self, ui: &Ui) {
+        let to = self.skin().layout().size;
+        let win = ui.ctx().content_rect();
+        let reborn = self.theme() == crate::settings::Theme::Reborn;
+        if let Some(p) = &mut self.plugin
+            && !p.fitted
+        {
+            p.fitted = true;
+            let photo_fit = (win.height() - window_height_for(win.width(), PANEL)).abs() < 1.0;
+            if reborn && photo_fit && self.refit_from.is_none() {
+                self.refit_from = Some(PANEL);
+            }
+        }
+        let Some(from) = self.refit_from.take() else {
+            return;
+        };
+        let Some(p) = &mut self.plugin else {
+            return;
+        };
+        let area = panel_area(win);
+        let k = (area.width() / from.x)
+            .min(area.height() / from.y)
+            .max(0.01);
+        let want = fit_at(to, k);
+        p.grab = None;
+        p.asked = None;
+        if p.embed.request_size(want).is_none() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+        }
     }
 
     /// The mode selector of the plugin's transport (task-231) and the plugin format's logo: the
@@ -612,6 +684,12 @@ impl App {
                 PluginFormat::Clap => "plugin_logo_clap",
             };
             let (x, y, w, h) = PLUGIN_LOGO;
+            // this fork's ReBorn panel is cut at x 456, through the logo: it moves left of the cut
+            let x = if self.theme() == crate::settings::Theme::Reborn {
+                x - PLUGIN_LOGO_REBORN_SHIFT
+            } else {
+                x
+            };
             crate::app::paint_part(ui, name, view.rect(x, y, w, h));
         }
         let k = crate::art::knob_design("knob_gray");
@@ -727,7 +805,8 @@ impl App {
     /// release (egui-baseview drops a release that comes after the pointer left the view).
     fn resize_corner(&mut self, ui: &mut Ui, view: &View) {
         let win = ui.ctx().content_rect();
-        let r = corner_rect(view.rect(0.0, 0.0, PANEL_W, PANEL_H));
+        let panel = self.skin().layout().size;
+        let r = corner_rect(view.rect(0.0, 0.0, panel.x, panel.y));
         let resp = ui.interact(r, Id::unique("orb plugin resize corner"), Sense::drag());
         let active = resp.hovered() || resp.dragged();
         if active {
@@ -760,7 +839,7 @@ impl App {
             };
             // nothing asked until the pointer has moved
             if let Some(d) = delta.filter(|d| *d != Vec2::ZERO || p.asked.is_some()) {
-                let want = corner_size(g.size + d);
+                let want = corner_size_for(g.size + d, panel);
                 if (want - win.size()).length() >= 1.0 && p.asked != Some(want) {
                     p.asked = Some(want);
                     // the plugin asks the host, which then sizes the window; without a way

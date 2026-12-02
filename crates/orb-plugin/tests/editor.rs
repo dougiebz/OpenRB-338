@@ -382,32 +382,110 @@ fn the_options_menu_has_no_mode_items() {
     }
 }
 
-/// task-267: the themes are the standalone app's only. The plugin's bar has no View menu, its
-/// Mods menu no Theme Viewer (removed), and the View > Classic command does nothing in the plugin:
-/// the editor keeps the photo skin, its look.
+/// task-267 with this fork's View menu: the plugin's bar has a View menu with Photo and ReBorn
+/// only (no Theme Viewer in Mods), the classic and modern themes do nothing in the plugin, and
+/// ReBorn is the plugin's own setting (`plugin_theme`), not the standalone's `theme`.
 #[test]
-fn the_plugin_has_no_themes() {
+fn the_plugin_view_menu_has_photo_and_reborn() {
+    use orb_ui::settings::Theme;
     let mut h = Harness::new(with("303_accent0"));
     h.frame(vec![]);
     let bar = h.texts.join("|");
-    assert!(bar.contains("Mods") && !bar.contains("View"), "{bar}");
-    // the Mods menu (File, Edit, Mods, Options, Help)
+    assert!(bar.contains("Mods") && bar.contains("View"), "{bar}");
+    h.open_menu_with("ReBorn");
+    let texts = h.texts.join("|");
+    assert!(
+        texts.contains("Photo") && texts.contains("ReBorn"),
+        "{texts}"
+    );
+    assert!(
+        !texts.contains("Classic") && !texts.contains("Modern"),
+        "{texts}"
+    );
+    egui::Popup::close_all(&h.ctx);
     h.open_menu_with("Choose File...");
     let texts = h.texts.join("|");
     assert!(texts.contains("Refresh List"), "the Mods menu: {texts}");
     assert!(!texts.contains("Theme Viewer"), "{texts}");
+    egui::Popup::close_all(&h.ctx);
     let skin = h.app.skin().clone();
-    h.app.command(orb_ui::menu::Cmd::SetTheme(
-        orb_ui::settings::Theme::Classic,
-    ));
-    h.frame(vec![]);
-    assert_eq!(h.app.theme(), orb_ui::settings::Theme::Photo);
+    for t in [Theme::Classic, Theme::Modern] {
+        h.app.command(Cmd::SetTheme(t));
+        h.frame(vec![]);
+        assert_eq!(h.app.theme(), Theme::Photo);
+    }
     let photo = orb_ui::skin::svg::photo();
     assert!(std::ptr::addr_eq(
         std::sync::Arc::as_ptr(&skin),
         std::sync::Arc::as_ptr(&photo)
     ));
     assert!(std::sync::Arc::ptr_eq(h.app.skin(), &skin));
+    // ReBorn: its skin, the plugin's setting, the standalone's theme untouched
+    h.app.command(Cmd::SetTheme(Theme::Reborn));
+    h.frame(vec![]);
+    assert_eq!(h.app.theme(), Theme::Reborn);
+    assert_eq!(h.app.settings.plugin_theme, Theme::Reborn);
+    assert_eq!(h.app.settings.theme, Theme::Photo);
+    let reborn = orb_ui::skin::reborn::reborn();
+    assert!(std::ptr::addr_eq(
+        std::sync::Arc::as_ptr(h.app.skin()),
+        std::sync::Arc::as_ptr(&reborn)
+    ));
+}
+
+/// This fork's ReBorn look in the plugin: the switch asks for the wider panel's exact fit at
+/// the panel's scale (the window had the photo panel at 1:1), the corner keeps the ReBorn
+/// panel's shape, and a click on a grid editor edits the plugin's song through the pattern
+/// path: the state holds it and Undo takes it back.
+#[test]
+fn reborn_in_the_plugin_refits_and_its_grids_edit_the_state() {
+    use orb_ui::drum_editor::cell;
+    use orb_ui::embed::{corner_size_for, fit_at, window_height_for};
+    use orb_ui::reborn::Spot;
+    use orb_ui::settings::Theme;
+    use orb_ui::skin::reborn::SIZE;
+    let mut h = Harness::new(with("303_accent0"));
+    h.app.command(Cmd::SetTheme(Theme::Reborn));
+    h.frame(vec![]);
+    let want = fit_at(SIZE, 1.0);
+    assert_eq!(want, Vec2::new(SIZE.x + 2.0 * MARGIN_X, SIZE.y + MENU_H));
+    assert!(
+        h.commands.contains(&ViewportCommand::InnerSize(want)),
+        "{:?}",
+        h.commands
+    );
+    // the corner's sizes keep the ReBorn panel's shape
+    let c = corner_size_for(Vec2::new(1500.0, 700.0), SIZE);
+    assert_eq!(c.y, window_height_for(c.x, SIZE));
+    h.size = want;
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let p = h.app.panel.rows[2].pattern;
+    let before = h.app.link.as_ref().unwrap().pattern(2, p).to_vec();
+    let spot = Spot::Drum {
+        column: 1,
+        step: 15,
+    };
+    let r = h.app.reborn_spot(2, spot).expect("the 808's grid is drawn");
+    // the grid is in the inserted column, right of the 808's row
+    let x808 = orb_ui::skin::reborn::SPLIT + MARGIN_X;
+    assert!(r.left() > x808, "{r:?}");
+    h.click(r.center());
+    h.frame(vec![]);
+    let after = h.app.link.as_ref().unwrap().pattern(2, p).to_vec();
+    assert_eq!(cell(&after, 15, 1), 1 - cell(&before, 15, 1).min(1));
+    assert_eq!(h.app.undo_name(), Some("Edit Pattern"));
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let q = OrbParams::new();
+    q.deserialize_fields(&h.params.serialize_fields());
+    let at = 194 * p as usize;
+    let saved = &q.main().doc.patterns[2][at..at + 194];
+    assert_eq!(saved, &after[..], "the state holds the edit");
+    click_edit_item(&mut h, "Undo");
+    assert_eq!(h.app.link.as_ref().unwrap().pattern(2, p), &before[..]);
 }
 
 /// The Edit menu of the plugin: its item `text` clicked (the menu opened first).

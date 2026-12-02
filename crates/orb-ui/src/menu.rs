@@ -23,8 +23,9 @@
 //!   ([`crate::settings::Settings::startup_sound`]) the new mod's startup sound plays, as it does
 //!   when a song is opened and at the start ([`App::start`]), but only when the kit changes
 //!   (task-099). "Demo Song" opens the `Demo.rbs` of the current mod as an unsaved song (task-094).
-//! - **View** (the standalone app's only): Classic, Modern or Photo, the main window's skin
-//!   (task-267, [`App::set_theme`]), kept in the UI settings.
+//! - **View**: Classic, Modern, Photo or ReBorn (this fork's), the main window's skin (task-267,
+//!   [`App::set_theme`]), kept in the UI settings; in a plugin's editor Photo or ReBorn
+//!   (`plugin_theme`, this fork's).
 //! - **Options**: the Vintage ReBirth Synth Sound flag (GLOB byte 482; Edit menu item 323 of the
 //!   original) and the keyboard mode (Ctrl/Cmd+F, Ctrl/Cmd+G; docs/ui_spec.md section 10).
 
@@ -140,8 +141,8 @@ pub enum Cmd {
     RefreshMods,
     /// "Info" of the Mods menu: the current mod's splash and details (task-106).
     ModInfo,
-    /// View > Classic, Modern or Photo: the main window's skin (task-267,
-    /// [`App::set_theme`]; nothing in a plugin's editor).
+    /// View > Classic, Modern, Photo or ReBorn: the main window's skin (task-267,
+    /// [`App::set_theme`]; Photo or ReBorn in a plugin's editor).
     SetTheme(Theme),
     ToggleVintage,
     /// "Play Mod Startup Sound" of the Options menu (the original's Edit > Preferences).
@@ -2378,23 +2379,28 @@ impl App {
                 }
             }
         });
-        if !plugin {
-            // the main window's look (task-267): the standalone app's only
-            ui.menu_button("View", |ui| {
-                // radio items directly in View, no submenu (the user's review, 2026-11-21)
-                let themes = [
+        // the main window's look (task-267): Classic, Modern, Photo and this fork's ReBorn in the
+        // standalone app; Photo and ReBorn in a plugin's editor (this fork's, `plugin_theme`)
+        ui.menu_button("View", |ui| {
+            // radio items directly in View, no submenu (the user's review, 2026-11-21)
+            let themes: &[(&str, Theme)] = if plugin {
+                &[("Photo", Theme::Photo), ("ReBorn", Theme::Reborn)]
+            } else {
+                &[
                     ("Classic", Theme::Classic),
                     ("Modern", Theme::Modern),
                     ("Photo", Theme::Photo),
-                ];
-                for (text, t) in themes {
-                    if ui.radio(self.settings.theme == t, text).clicked() {
-                        *cmd = Some(Cmd::SetTheme(t));
-                        ui.close();
-                    }
+                    ("ReBorn", Theme::Reborn),
+                ]
+            };
+            let now = self.theme();
+            for &(text, t) in themes {
+                if ui.radio(now == t, text).clicked() {
+                    *cmd = Some(Cmd::SetTheme(t));
+                    ui.close();
                 }
-            });
-        }
+            }
+        });
         ui.menu_button("Mods", |ui| {
             let (std_on, checked) = match &self.mod_list {
                 Some(Ok(l)) => self.mod_checks(l),
