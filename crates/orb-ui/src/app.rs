@@ -162,6 +162,8 @@ pub struct App {
     pub gen_style: usize,
     /// Edit > Full-Size Pattern Editor ([`crate::big_editor`]; this fork's addition).
     pub big_editor: crate::big_editor::BigEditor,
+    /// The look the menu bar's ReBorn icon left, to go back to ([`App::toggle_reborn`]).
+    pub(crate) before_reborn: Option<crate::settings::Theme>,
     /// The 303 pattern editors' windows, by 303 (Edit > 303-1 and 303-2 Pattern Editor...,
     /// tasks 274 and 290).
     pub(crate) editors: [crate::pattern_editor::Editor; 2],
@@ -334,6 +336,7 @@ impl App {
             rng: crate::random303::Rng::from_entropy(),
             gen_style: 0,
             big_editor: Default::default(),
+            before_reborn: None,
             editors: [
                 crate::pattern_editor::Editor::new(0),
                 crate::pattern_editor::Editor::new(1),
@@ -455,6 +458,25 @@ impl App {
             self.fade = Some(crate::skin::fade::Fade::new(self.overlay_alpha, to));
         } else if !classic {
             self.classic = None;
+        }
+    }
+
+    /// The menu bar's ReBorn icon (this fork's): ReBorn on, remembering the look it leaves, or
+    /// off, back to that look (Photo when there is none, or it is not one the window offers).
+    pub fn toggle_reborn(&mut self) {
+        use crate::settings::Theme;
+        let now = self.theme();
+        if now == Theme::Reborn {
+            let back = self.before_reborn.unwrap_or(Theme::Photo);
+            let back = if self.is_plugin() && !crate::settings::PLUGIN_THEMES.contains(&back) {
+                Theme::Photo
+            } else {
+                back
+            };
+            self.set_theme(back);
+        } else {
+            self.before_reborn = Some(now);
+            self.set_theme(Theme::Reborn);
         }
     }
 
