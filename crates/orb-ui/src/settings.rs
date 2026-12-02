@@ -6,7 +6,7 @@
 //! (paths, absent until a file is chosen: the folder of the last song chosen in Open, Save As
 //! or Export, and of the last mod; task-144), `startup_sound` (a bool), `theme` (`"photo"`,
 //! the default, `"modern"` or `"classic"`: the main window's skin, View > Classic / Modern /
-//! Photo, task-267; the old
+//! Photo, task-267; `"reborn"`, this fork's ReBorn look, View > ReBorn; the old
 //! `theme_viewer_filter` of the removed Theme Viewer is ignored and dropped at the next save),
 //! `pattern_editor_303_1_pos` and `pattern_editor_303_2_pos` (two integers each, the 303-1 and
 //! 303-2 pattern editor windows' left top in points, absent until the window is moved; the
@@ -15,6 +15,8 @@
 //! `pattern_editor_909_pos` (the same of the 909 pattern editor, task-281),
 //! `section_midi_leds` (a bool, true by default and when absent: this fork's per-section MIDI
 //! LEDs, Options > Show MIDI LEDs per Section, `section_leds.rs`; not upstream's),
+//! `plugin_theme` (`"photo"`, the default, or `"reborn"`: the plugin editor's look, its View
+//! menu; this fork's, not upstream's),
 //! the keys of the audio output (`audio_driver`, `audio_device`, `audio_device_name`,
 //! `audio_sample_rate`, `audio_buffer_size`: [`AudioChoice`], Options > Audio Output, task-191)
 //! and the table
@@ -140,12 +142,15 @@ impl AudioChoice {
     }
 }
 
+/// The looks the plugin's editor offers (its View menu; this fork's).
+pub const PLUGIN_THEMES: [Theme; 2] = [Theme::Photo, Theme::Reborn];
+
 /// The buffer sizes and rates a file may hold: anything else is skipped.
 const AUDIO_BUFFERS: std::ops::RangeInclusive<i64> = 16..=65536;
 const AUDIO_RATES: std::ops::RangeInclusive<i64> = 8000..=768_000;
 
-/// The look of the main window's panel (View > Classic / Modern / Photo, task-267). The
-/// plugin's editor shows Photo whatever the setting.
+/// The look of the main window's panel (View > Classic / Modern / Photo, task-267, and this
+/// fork's ReBorn). The plugin's editor shows Photo or ReBorn ([`Settings::plugin_theme`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     /// The SVG panel (`skin::svg::modern`).
@@ -155,6 +160,9 @@ pub enum Theme {
     /// The SVG panel with photographs standing in for its parts (`skin::svg::photo`).
     #[default]
     Photo,
+    /// This fork's ReBorn look: the photo panel widened by a grid editor for each row
+    /// (`skin::reborn`).
+    Reborn,
 }
 
 impl Theme {
@@ -164,6 +172,7 @@ impl Theme {
             Theme::Modern => "modern",
             Theme::Classic => "classic",
             Theme::Photo => "photo",
+            Theme::Reborn => "reborn",
         }
     }
 
@@ -172,13 +181,14 @@ impl Theme {
             "modern" => Some(Theme::Modern),
             "classic" => Some(Theme::Classic),
             "photo" => Some(Theme::Photo),
+            "reborn" => Some(Theme::Reborn),
             _ => None,
         }
     }
 
-    /// The skin the page's query asks for (`?skin=classic`, `?skin=modern` or `?skin=photo`,
-    /// task-326): none without the parameter, an error with the value when it is none of them. The
-    /// first `skin` parameter counts.
+    /// The skin the page's query asks for (`?skin=classic`, `?skin=modern`, `?skin=photo` or
+    /// `?skin=reborn`, task-326): none without the parameter, an error with the value when it is
+    /// none of them. The first `skin` parameter counts.
     pub fn from_query(query: &str) -> Result<Option<Self>, String> {
         for pair in query.trim_start_matches('?').split('&') {
             if let Some(v) = pair.strip_prefix("skin=") {
@@ -205,6 +215,7 @@ mod skin_query_tests {
             Ok(Some(Theme::Classic))
         );
         assert_eq!(Theme::from_query("?skin=photo"), Ok(Some(Theme::Photo)));
+        assert_eq!(Theme::from_query("?skin=reborn"), Ok(Some(Theme::Reborn)));
         assert_eq!(Theme::from_query("?song=a"), Ok(None));
         assert_eq!(Theme::from_query(""), Ok(None));
         assert_eq!(Theme::from_query("?skin=Classic"), Err("Classic".into()));
@@ -234,9 +245,13 @@ pub struct Settings {
     /// to file name. Stored as the table `preferred_mods`. Names are compared ignoring ASCII
     /// case ([`Settings::preferred_mod`]).
     pub preferred_mods: BTreeMap<String, String>,
-    /// The main window's skin (View > Classic / Modern / Photo, task-267). Stored as the string
-    /// `theme`, `"photo"` (the default), `"modern"` or `"classic"`; another value is skipped.
+    /// The main window's skin (View > Classic / Modern / Photo / ReBorn, task-267). Stored as
+    /// the string `theme`, `"photo"` (the default), `"modern"`, `"classic"` or `"reborn"`;
+    /// another value is skipped.
     pub theme: Theme,
+    /// The plugin editor's look (its View menu: Photo or ReBorn; this fork's). Stored as the
+    /// string `plugin_theme`, `"photo"` (the default) or `"reborn"`; another value is skipped.
+    pub plugin_theme: Theme,
     /// The 303-1 pattern editor window's left top in points (tasks 274 and 290), `None` until
     /// it is moved. Stored as the array `pattern_editor_303_1_pos`; the plugin neither reads
     /// nor writes it.
@@ -296,6 +311,7 @@ pub struct Values {
     last_mod_dir: Option<PathBuf>,
     preferred_mods: BTreeMap<String, String>,
     theme: Theme,
+    plugin_theme: Theme,
     pattern_editor_303_1_pos: Option<[i32; 2]>,
     pattern_editor_303_2_pos: Option<[i32; 2]>,
     pattern_editor_808_pos: Option<[i32; 2]>,
@@ -324,6 +340,7 @@ impl Default for Settings {
             last_mod_dir: None,
             preferred_mods: BTreeMap::new(),
             theme: Theme::Photo,
+            plugin_theme: Theme::Photo,
             pattern_editor_303_1_pos: None,
             pattern_editor_303_2_pos: None,
             pattern_editor_808_pos: None,
@@ -414,6 +431,7 @@ struct Stored<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     last_mod_dir: Option<&'a Path>,
     theme: &'a str,
+    plugin_theme: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pattern_editor_303_1_pos: Option<[i32; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -615,6 +633,14 @@ impl Settings {
         {
             s.theme = t;
         }
+        if let Some(t) = table
+            .get("plugin_theme")
+            .and_then(|v| v.as_str())
+            .and_then(Theme::from_name)
+            .filter(|t| PLUGIN_THEMES.contains(t))
+        {
+            s.plugin_theme = t;
+        }
         if let Some(list) = table.get("recent").and_then(|v| v.as_array()) {
             for p in list.iter().filter_map(path_of) {
                 if s.recent.len() < MAX_RECENT && !s.recent.contains(&p) {
@@ -642,6 +668,7 @@ impl Settings {
             last_mod_dir: self.last_mod_dir.clone(),
             preferred_mods: self.preferred_mods.clone(),
             theme: self.theme,
+            plugin_theme: self.plugin_theme,
             pattern_editor_303_1_pos: self.pattern_editor_303_1_pos,
             pattern_editor_303_2_pos: self.pattern_editor_303_2_pos,
             pattern_editor_808_pos: self.pattern_editor_808_pos,
@@ -681,6 +708,9 @@ impl Settings {
         }
         if set("theme") || v.theme != b.theme {
             m.theme = v.theme;
+        }
+        if set("plugin_theme") || v.plugin_theme != b.plugin_theme {
+            m.plugin_theme = v.plugin_theme;
         }
         if set("pattern_editor_303_1_pos")
             || v.pattern_editor_303_1_pos != b.pattern_editor_303_1_pos
@@ -785,6 +815,17 @@ impl Settings {
         self.dirty.insert("theme".into());
     }
 
+    /// Sets the plugin editor's look (`plugin_theme`: Photo or ReBorn, anything else is Photo);
+    /// the next save writes it whatever the file holds.
+    pub fn set_plugin_theme(&mut self, theme: Theme) {
+        self.plugin_theme = if PLUGIN_THEMES.contains(&theme) {
+            theme
+        } else {
+            Theme::Photo
+        };
+        self.dirty.insert("plugin_theme".into());
+    }
+
     /// Sets the skin for this run only (the page's `?skin=`, task-326): it is also the base, so
     /// no save writes it (the file keeps its `theme`) until View switches the skin
     /// ([`Settings::set_theme`]).
@@ -885,6 +926,7 @@ impl Settings {
             last_song_dir: m.last_song_dir.as_deref().and_then(storable),
             last_mod_dir: m.last_mod_dir.as_deref().and_then(storable),
             theme: m.theme.name(),
+            plugin_theme: m.plugin_theme.name(),
             pattern_editor_303_1_pos: m.pattern_editor_303_1_pos,
             pattern_editor_303_2_pos: m.pattern_editor_303_2_pos,
             pattern_editor_808_pos: m.pattern_editor_808_pos,
@@ -916,6 +958,7 @@ impl Settings {
         self.last_mod_dir = m.last_mod_dir.clone();
         self.preferred_mods = m.preferred_mods.clone();
         self.theme = m.theme;
+        self.plugin_theme = m.plugin_theme;
         self.pattern_editor_303_1_pos = m.pattern_editor_303_1_pos;
         self.pattern_editor_303_2_pos = m.pattern_editor_303_2_pos;
         self.pattern_editor_808_pos = m.pattern_editor_808_pos;
