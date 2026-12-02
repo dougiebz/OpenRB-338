@@ -121,6 +121,19 @@ fn the_remote_tools_drive_the_panel() {
         .remote_call("set_tempo", &json!({ "bpm": 128 }))
         .unwrap();
     assert_eq!(h.app.panel.transport.tempo, 128_000);
+    // out of range: the reply names the tempo the panel kept
+    let got = h
+        .app
+        .remote_call("set_tempo", &json!({ "bpm": 9999 }))
+        .unwrap();
+    assert_eq!(
+        got["tempo_bpm"].as_f64(),
+        Some(h.app.panel.transport.tempo as f64 / 1000.0)
+    );
+    assert!(h.app.panel.transport.tempo < 9_999_000);
+    h.app
+        .remote_call("set_tempo", &json!({ "bpm": 128 }))
+        .unwrap();
     // a pattern out and back in, then a generated one
     let got = h
         .app
