@@ -539,6 +539,44 @@ impl Panel {
         });
     }
 
+    /// Whether the panel has control `id` for [`Panel::set_value`].
+    pub fn has_control(&self, id: &str) -> bool {
+        self.knobs.contains_key(id)
+            || self.faders.contains_key(id)
+            || self.toggles.contains_key(id)
+            || self.switches.contains_key(id)
+            || self.numbers.contains_key(id)
+            || id == "mixer.pcf_id"
+            || id == "mixer.comp_id"
+    }
+
+    /// Sets control `id` to the engine value `v` and sends it, whatever kind of control it is
+    /// (a knob, a fader, a switch, a toggle, a display's number, the PCF's or the compressor's
+    /// place); an id the panel has not is left alone (this fork's Generate menu).
+    pub fn set_value(&mut self, id: &str, v: i32) {
+        if self.knobs.contains_key(id) {
+            self.set_knob(id, behavior::knob_from_engine(v));
+        } else if self.faders.contains_key(id) {
+            self.set_fader(id, behavior::knob_from_engine(v).min(behavior::FADER_MAX));
+        } else if self.toggles.contains_key(id) {
+            if self.toggles.insert(id.into(), v != 0) != Some(v != 0) {
+                self.set_event(id, (v != 0) as i32);
+            }
+        } else if self.switches.contains_key(id) {
+            self.set_switch(id, v as u8);
+        } else if self.numbers.contains_key(id) {
+            if self.numbers.insert(id.into(), v) != Some(v) {
+                self.set_event(id, v);
+            }
+        } else if id == "mixer.pcf_id" {
+            self.pcf_id = v as u8;
+            self.set_event(id, v);
+        } else if id == "mixer.comp_id" {
+            self.comp_id = v as u8;
+            self.set_event(id, v);
+        }
+    }
+
     /// Sets the tempo (BPM * 1000) and sends it, as the tempo arrows do (this fork's
     /// Generate menu).
     pub fn set_tempo(&mut self, milli: i32) {
