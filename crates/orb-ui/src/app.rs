@@ -430,8 +430,8 @@ impl App {
 
     /// View > Classic / Modern / Photo / ReBorn (task-267; ReBorn is this fork's): draws the
     /// main window's panel with the classic, the modern, the photo or the ReBorn skin from the
-    /// next frame on and saves the choice in the UI settings. A plugin's editor has Photo and
-    /// ReBorn only (its View menu, `plugin_theme`); the other themes do nothing there.
+    /// next frame on and saves the choice in the UI settings. A plugin's editor has Modern,
+    /// Photo and ReBorn (its View menu, `plugin_theme`); Classic does nothing there.
     pub fn set_theme(&mut self, theme: crate::settings::Theme) {
         if self.is_plugin() {
             self.set_plugin_theme(theme);
@@ -479,9 +479,10 @@ impl App {
         self.fade.map(|_| self.overlay_alpha)
     }
 
-    /// The plugin editor's View > Photo or ReBorn (this fork's): the skin from the next frame
-    /// on, the choice saved (`plugin_theme`), and the host asked for the new panel's exact fit
-    /// at the panel's present scale ([`App::plugin_refit`]). Another theme does nothing.
+    /// The plugin editor's View > Modern, Photo or ReBorn (this fork's): the skin from the next
+    /// frame on, the choice saved (`plugin_theme`), and the host asked for the new panel's
+    /// exact fit at the panel's present scale ([`App::plugin_refit`]). Another theme does
+    /// nothing.
     fn set_plugin_theme(&mut self, theme: crate::settings::Theme) {
         if !crate::settings::PLUGIN_THEMES.contains(&theme) || self.theme() == theme {
             return;
@@ -497,7 +498,7 @@ impl App {
     }
 
     /// The theme the main window shows: the settings' in the standalone app, the plugin's own
-    /// (`plugin_theme`: Photo or ReBorn) in a plugin's editor.
+    /// (`plugin_theme`: Modern, Photo or ReBorn) in a plugin's editor.
     pub fn theme(&self) -> crate::settings::Theme {
         if self.is_plugin() {
             let t = self.settings.plugin_theme;

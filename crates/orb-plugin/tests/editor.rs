@@ -382,11 +382,12 @@ fn the_options_menu_has_no_mode_items() {
     }
 }
 
-/// task-267 with this fork's View menu: the plugin's bar has a View menu with Photo and ReBorn
-/// only (no Theme Viewer in Mods), the classic and modern themes do nothing in the plugin, and
-/// ReBorn is the plugin's own setting (`plugin_theme`), not the standalone's `theme`.
+/// task-267 with this fork's View menu: the plugin's bar has a View menu with Modern (the
+/// maintainer's vector panel), Photo and ReBorn (no Theme Viewer in Mods), the classic theme
+/// does nothing in the plugin, and the choice is the plugin's own setting (`plugin_theme`), not
+/// the standalone's `theme`.
 #[test]
-fn the_plugin_view_menu_has_photo_and_reborn() {
+fn the_plugin_view_menu_has_modern_photo_and_reborn() {
     use orb_ui::settings::Theme;
     let mut h = Harness::new(with("303_accent0"));
     h.frame(vec![]);
@@ -395,13 +396,10 @@ fn the_plugin_view_menu_has_photo_and_reborn() {
     h.open_menu_with("ReBorn");
     let texts = h.texts.join("|");
     assert!(
-        texts.contains("Photo") && texts.contains("ReBorn"),
+        texts.contains("Modern") && texts.contains("Photo") && texts.contains("ReBorn"),
         "{texts}"
     );
-    assert!(
-        !texts.contains("Classic") && !texts.contains("Modern"),
-        "{texts}"
-    );
+    assert!(!texts.contains("Classic"), "{texts}");
     egui::Popup::close_all(&h.ctx);
     h.open_menu_with("Choose File...");
     let texts = h.texts.join("|");
@@ -409,11 +407,9 @@ fn the_plugin_view_menu_has_photo_and_reborn() {
     assert!(!texts.contains("Theme Viewer"), "{texts}");
     egui::Popup::close_all(&h.ctx);
     let skin = h.app.skin().clone();
-    for t in [Theme::Classic, Theme::Modern] {
-        h.app.command(Cmd::SetTheme(t));
-        h.frame(vec![]);
-        assert_eq!(h.app.theme(), Theme::Photo);
-    }
+    h.app.command(Cmd::SetTheme(Theme::Classic));
+    h.frame(vec![]);
+    assert_eq!(h.app.theme(), Theme::Photo);
     let photo = orb_ui::skin::svg::photo();
     assert!(std::ptr::addr_eq(
         std::sync::Arc::as_ptr(&skin),
@@ -430,6 +426,17 @@ fn the_plugin_view_menu_has_photo_and_reborn() {
     assert!(std::ptr::addr_eq(
         std::sync::Arc::as_ptr(h.app.skin()),
         std::sync::Arc::as_ptr(&reborn)
+    ));
+    // Modern: the maintainer's vector panel, the plugin's setting too
+    h.app.command(Cmd::SetTheme(Theme::Modern));
+    h.frame(vec![]);
+    assert_eq!(h.app.theme(), Theme::Modern);
+    assert_eq!(h.app.settings.plugin_theme, Theme::Modern);
+    assert_eq!(h.app.settings.theme, Theme::Photo);
+    let modern = orb_ui::skin::svg::modern();
+    assert!(std::ptr::addr_eq(
+        std::sync::Arc::as_ptr(h.app.skin()),
+        std::sync::Arc::as_ptr(&modern)
     ));
 }
 

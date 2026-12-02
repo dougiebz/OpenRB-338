@@ -2556,11 +2556,16 @@ impl App {
             }
         });
         // the main window's look (task-267): Classic, Modern, Photo and this fork's ReBorn in the
-        // standalone app; Photo and ReBorn in a plugin's editor (this fork's, `plugin_theme`)
+        // standalone app; Modern (the maintainer's vector panel), Photo and ReBorn in a plugin's
+        // editor (this fork's, `plugin_theme`)
         ui.menu_button("View", |ui| {
             // radio items directly in View, no submenu (the user's review, 2026-11-21)
             let themes: &[(&str, Theme)] = if plugin {
-                &[("Photo", Theme::Photo), ("ReBorn", Theme::Reborn)]
+                &[
+                    ("Modern", Theme::Modern),
+                    ("Photo", Theme::Photo),
+                    ("ReBorn", Theme::Reborn),
+                ]
             } else {
                 &[
                     ("Classic", Theme::Classic),
