@@ -594,7 +594,8 @@ impl App {
                     .and_then(Value::as_f64)
                     .ok_or("bpm is needed")?;
                 self.panel.set_tempo((bpm * 1000.0).round() as i32);
-                done()
+                // the panel keeps the tempo in range: say what was set
+                Ok(json!({ "ok": true, "tempo_bpm": self.panel.transport.tempo as f64 / 1000.0 }))
             }
             "list_controls" => Ok(json!(
                 self.panel
