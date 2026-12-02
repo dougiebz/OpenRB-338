@@ -162,6 +162,11 @@ pub struct App {
     pub gen_style: usize,
     /// The generator's history per row ([`crate::gen_history`]; this fork's addition).
     pub gen_history: [crate::gen_history::History; 4],
+    /// This fork's remote control server while it runs ([`crate::remote`]), whether starting
+    /// it failed (not tried again until it is switched off and on), and its info window.
+    pub(crate) remote: Option<crate::remote::Server>,
+    pub(crate) remote_failed: bool,
+    pub(crate) remote_window: bool,
     /// Edit > Full-Size Pattern Editor ([`crate::big_editor`]; this fork's addition).
     pub big_editor: crate::big_editor::BigEditor,
     /// The look the menu bar's ReBorn icon left, to go back to ([`App::toggle_reborn`]).
@@ -345,6 +350,9 @@ impl App {
             rng: crate::random303::Rng::from_entropy(),
             gen_style: 0,
             gen_history: Default::default(),
+            remote: None,
+            remote_failed: false,
+            remote_window: false,
             big_editor: Default::default(),
             before_reborn: None,
             editors: [
@@ -476,6 +484,23 @@ impl App {
         } else if !classic {
             self.classic = None;
         }
+    }
+
+    /// This fork's solo (Ctrl/Cmd+1..4): mixer channel `c` (0 303-1, 1 303-2, 2 808, 3 909) on
+    /// and the other three off; when `c` is already the only one on, every channel on again.
+    pub fn solo(&mut self, c: usize) {
+        let on = |p: &crate::model::Panel, k: usize| p.toggle_on(&format!("mixer{}.mute", k + 1));
+        let alone = (0..4).all(|k| on(&self.panel, k) == (k == c));
+        for k in 0..4 {
+            let v = alone || k == c;
+            self.panel
+                .set_value(&format!("mixer{}.mute", k + 1), v as i32);
+        }
+        self.status = Some(if alone {
+            "Every channel on".into()
+        } else {
+            format!("{} alone", crate::menu::ROW_NAMES[c])
+        });
     }
 
     /// The menu bar's ReBorn icon (this fork's): ReBorn on, remembering the look it leaves, or
@@ -1427,6 +1452,9 @@ impl App {
                 self.command(Cmd::OpenRandom);
             } else if shortcuts::consume(ui, &shortcuts::OPEN) {
                 self.command(Cmd::Open);
+            } else if shortcuts::consume(ui, &shortcuts::SAVE_GROOVE) {
+                // this fork's Save Groove, before Save, which a shifted S would match too
+                self.command(Cmd::SaveGroove);
             } else if !self.is_plugin() && shortcuts::consume(ui, &shortcuts::SAVE) {
                 self.command(Cmd::Save);
             } else if shortcuts::consume(ui, &shortcuts::MODS_INFO) {
@@ -1585,6 +1613,8 @@ impl App {
         self.pattern_editors_ui(&ctx);
         self.drum_editors_ui(&ctx);
         self.big_editor_ui(&ctx);
+        self.remote_tick(&ctx);
+        self.remote_window_ui(&ctx);
         self.about_ui(&ctx);
         self.key_help_ui(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1688,6 +1718,11 @@ impl App {
         }
         if shortcuts::consume(ui, &shortcuts::GENERATE_ROWS) {
             self.command(Cmd::GenerateRows);
+        }
+        for c in 0..4 {
+            if shortcuts::consume(ui, &shortcuts::SOLO[c]) {
+                self.solo(c);
+            }
         }
         let text_selected = ui
             .ctx()

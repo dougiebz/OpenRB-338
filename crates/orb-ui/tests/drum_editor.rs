@@ -209,7 +209,7 @@ impl Harness {
 
     /// The menu bar's Edit menu opened (found along the bar).
     fn open_edit_menu(&mut self) {
-        for x in (6..300).step_by(4) {
+        for x in (6..420).step_by(4) {
             egui::Popup::close_all(&self.ctx);
             self.click(Pos2::new(x as f32, MENU_H / 2.0));
             self.frame(vec![]);

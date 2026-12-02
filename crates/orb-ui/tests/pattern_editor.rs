@@ -203,7 +203,7 @@ fn the_menu_items_and_cmd_e_open_each_303s_window_and_bring_it_to_the_front() {
     assert_eq!(h.app.panel.focus, 1);
     // the Edit menu: found along the bar, 303-2's item clicked
     let mut found = None;
-    for x in (6..300).step_by(4) {
+    for x in (6..420).step_by(4) {
         egui::Popup::close_all(&h.ctx);
         h.click(Pos2::new(x as f32, MENU_H / 2.0));
         h.frame(vec![]);
@@ -999,7 +999,7 @@ fn of_two_303_windows_the_last_clicked_is_the_target() {
     assert_eq!(h.app.focused_editor(), Some(0));
     // through the Edit menu: Clear Pattern on 303-1's A2
     let mut found = None;
-    for x in (6..300).step_by(4) {
+    for x in (6..420).step_by(4) {
         egui::Popup::close_all(&h.ctx);
         h.click(Pos2::new(x as f32, MENU_H / 2.0));
         h.frame(vec![]);

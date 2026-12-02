@@ -539,6 +539,44 @@ impl Panel {
         });
     }
 
+    /// Every control's engine value by layout id, for a groove ([`crate::groove`]; this
+    /// fork's): the knobs, faders, toggles, switches and displays' numbers of the devices, the
+    /// mixer and the effects, and the PCF's and the compressor's place; not the transport's,
+    /// not the 808's instrument selector. Sorted by id.
+    pub fn control_values(&self) -> Vec<(String, i32)> {
+        let mut out: Vec<(String, i32)> = Vec::new();
+        let keep = |id: &str| !id.starts_with("transport.") && id != SELECTOR_808;
+        for (id, &p) in &self.knobs {
+            if keep(id) {
+                out.push((id.clone(), behavior::knob_send(p)));
+            }
+        }
+        for (id, &p) in &self.faders {
+            if keep(id) {
+                out.push((id.clone(), behavior::fader_send(p)));
+            }
+        }
+        for (id, &on) in &self.toggles {
+            if keep(id) {
+                out.push((id.clone(), on as i32));
+            }
+        }
+        for (id, &v) in &self.switches {
+            if keep(id) {
+                out.push((id.clone(), v as i32));
+            }
+        }
+        for (id, &v) in &self.numbers {
+            if keep(id) {
+                out.push((id.clone(), v));
+            }
+        }
+        out.push(("mixer.pcf_id".into(), self.pcf_id as i32));
+        out.push(("mixer.comp_id".into(), self.comp_id as i32));
+        out.sort();
+        out
+    }
+
     /// Whether the panel has control `id` for [`Panel::set_value`].
     pub fn has_control(&self, id: &str) -> bool {
         self.knobs.contains_key(id)
