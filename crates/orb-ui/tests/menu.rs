@@ -1067,6 +1067,7 @@ fn the_edit_menu_sits_between_file_and_mods_and_runs_its_items() {
         ("Copy Pattern", shortcuts::COPY),
         ("Paste Pattern", shortcuts::PASTE),
         ("Duplicate Pattern", shortcuts::DUPLICATE),
+        ("Randomize 303 Pattern", shortcuts::RANDOMIZE_303),
     ] {
         assert!(shapes.contains(text), "{text}");
         let keys = shortcuts::text(&h.ctx, &sc);

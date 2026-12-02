@@ -428,6 +428,7 @@ fn the_edit_menu_has_the_standalones_items_without_shortcuts() {
         "Paste Pattern",
         "Duplicate Pattern",
         "Clear Pattern",
+        "Randomize 303 Pattern",
         "303-1 Pattern Editor...",
         "303-2 Pattern Editor...",
         "808 Pattern Editor...",
@@ -446,7 +447,7 @@ fn the_edit_menu_has_the_standalones_items_without_shortcuts() {
     ] {
         assert!(h.app.edit_item(t).is_none(), "{t}");
     }
-    for key in ["Z", "X", "C", "V", "D", "E"] {
+    for key in ["Z", "X", "C", "V", "D", "B", "E"] {
         for m in ["Ctrl+", "Cmd+"] {
             let k = format!("{m}{key}");
             assert!(!h.texts.contains(&k), "{k} in {texts}");
@@ -505,6 +506,37 @@ fn the_edit_menus_pattern_commands_work_in_the_plugin() {
     let to = h.app.panel.rows[0].pattern;
     assert_ne!(to, 0);
     assert_eq!(pattern(&h, to), a1);
+}
+
+/// This fork's Edit > Randomize 303 Pattern (after upstream pull request 9) in the plugin: the
+/// focused 303's pattern gets a new line, Undo takes it back, and the plugin's saved state holds
+/// the new line.
+#[test]
+fn randomize_303_pattern_works_in_the_plugin_and_is_saved() {
+    let mut h = Harness::new(with("303_accent0"));
+    let pattern = |h: &Harness, p: u8| h.app.link.as_ref().unwrap().pattern(0, p).to_vec();
+    h.app.rng = orb_ui::random303::Rng::new(5);
+    h.app.panel.focus = 0;
+    h.app.panel.press("pattern1.pattern1", 0.0);
+    h.frame(vec![]);
+    let a1 = pattern(&h, 0);
+    click_edit_item(&mut h, "Randomize 303 Pattern");
+    let new = pattern(&h, 0);
+    assert_ne!(new, a1);
+    assert_eq!(&new[..2], &a1[..2], "the shuffle flag and the length stay");
+    assert_eq!(h.app.undo_name(), Some("Randomize 303 Pattern"));
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let q = OrbParams::new();
+    q.deserialize_fields(&h.params.serialize_fields());
+    assert_eq!(
+        &q.main().doc.patterns[0][..98],
+        &new[..],
+        "the state holds the new line"
+    );
+    click_edit_item(&mut h, "Undo");
+    assert_eq!(pattern(&h, 0), a1);
 }
 
 /// task-274: the plugin's Edit menu opens the 303 pattern editors (no shortcut text); each
