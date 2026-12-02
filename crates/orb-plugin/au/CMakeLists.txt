@@ -35,8 +35,27 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(clap-wrapper)
 
 add_library(openrb338_auv2 MODULE)
-# The four-character codes name the unit to every host (and to `auval -v aumu Rb38 Orb3`):
-# they must never change once a project has been saved with the unit.
+# One component for the whole CLAP: clap-wrapper's build helper (`--fromclap`) reads the CLAP's
+# factory and writes one AudioComponents entry per plugin in it, each opening its plugin by
+# index: the instrument (0) and the four effect plugins (1..4, this fork's addition, task-351).
+# The type comes from each plugin's first CLAP feature (`instrument` gives aumu,
+# `audio-effect` aufx). SUBTYPE_CODE and INSTRUMENT_TYPE are not passed: with a multi-plugin
+# CLAP the helper would give every entry the same codes and fail on the duplicate. Without the
+# CLAP factory extension `clap.plugin-factory-info-as-auv2.draft0`, which nice-plug's CLAP
+# entry does not offer, the helper names each subtype from a hash of the CLAP id, so
+# scripts/package-plugin-au-macos.sh sets the permanent subtypes in the component's Info.plist
+# after the build, by entry name:
+#
+#   aumu Rb38 Orb3  OpenRB-338 (the instrument, as before)
+#   aufx RbPc Orb3  OpenRB-338 PCF
+#   aufx RbDl Orb3  OpenRB-338 Delay
+#   aufx RbDs Orb3  OpenRB-338 Distortion
+#   aufx RbCm Orb3  OpenRB-338 Compressor
+#
+# The four-character codes name the units to every host (and to `auval -v aumu Rb38 Orb3`):
+# they must never change once a project has been saved with a unit. The entry points do not
+# hold the codes (the wrapper reads the type from the description the host opens it with), so
+# setting them in the Info.plist is all a code takes.
 target_add_auv2_wrapper(
     TARGET openrb338_auv2
     OUTPUT_NAME "OpenRB-338"
@@ -44,7 +63,5 @@ target_add_auv2_wrapper(
     BUNDLE_VERSION "${PROJECT_VERSION}"
     MANUFACTURER_NAME "OpenRB-338"
     MANUFACTURER_CODE "Orb3"
-    SUBTYPE_CODE "Rb38"
-    INSTRUMENT_TYPE "aumu"
     MACOS_EMBEDDED_CLAP_LOCATION "${OPENRB_CLAP}"
 )

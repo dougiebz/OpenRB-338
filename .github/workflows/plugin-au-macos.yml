@@ -41,7 +41,11 @@ jobs:
             ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           auval -a | grep -i openrb || true
+          # the instrument, then ReBirth's four effects (task-351, this fork's addition)
           auval -v aumu Rb38 Orb3
+          for subtype in RbPc RbDl RbDs RbCm; do
+            auval -v aufx "$subtype" Orb3
+          done
       - name: Pack the bundles (a zip keeps the bundle layout and the signatures)
         if: always()
         run: |
