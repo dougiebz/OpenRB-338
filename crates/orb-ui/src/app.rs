@@ -160,6 +160,8 @@ pub struct App {
     pub rng: crate::random303::Rng,
     /// The style of the Generate menu: an index of [`crate::stylegen::styles`] (0, Any).
     pub gen_style: usize,
+    /// Edit > Full-Size Pattern Editor ([`crate::big_editor`]; this fork's addition).
+    pub big_editor: crate::big_editor::BigEditor,
     /// The 303 pattern editors' windows, by 303 (Edit > 303-1 and 303-2 Pattern Editor...,
     /// tasks 274 and 290).
     pub(crate) editors: [crate::pattern_editor::Editor; 2],
@@ -331,6 +333,7 @@ impl App {
             undo: None,
             rng: crate::random303::Rng::from_entropy(),
             gen_style: 0,
+            big_editor: Default::default(),
             editors: [
                 crate::pattern_editor::Editor::new(0),
                 crate::pattern_editor::Editor::new(1),
@@ -1537,6 +1540,7 @@ impl App {
         self.info_ui(&ctx);
         self.pattern_editors_ui(&ctx);
         self.drum_editors_ui(&ctx);
+        self.big_editor_ui(&ctx);
         self.about_ui(&ctx);
         self.key_help_ui(&ctx);
         #[cfg(not(target_arch = "wasm32"))]

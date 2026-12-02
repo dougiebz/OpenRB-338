@@ -15,6 +15,7 @@ pub mod art;
 pub mod audio_window;
 pub mod backdrop;
 pub mod behavior;
+pub mod big_editor;
 pub mod browser;
 pub mod clipboard;
 pub mod collection;

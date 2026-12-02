@@ -409,7 +409,7 @@ impl App {
     /// Writes `f` of the pattern of the editor of 303 `k` for the command `what`; with `keep` (a
     /// drag that wrote already) the Undo stays the one of the drag's first write. Whether it
     /// changed.
-    fn editor_edit(
+    pub(crate) fn editor_edit(
         &mut self,
         k: usize,
         what: &'static str,
