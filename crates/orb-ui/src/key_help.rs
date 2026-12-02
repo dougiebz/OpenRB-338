@@ -318,6 +318,11 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                 ),
                 menu_row(
                     is_mac,
+                    &shortcuts::GENERATE_ROWS,
+                    "Generate > Generate All Four Rows",
+                ),
+                menu_row(
+                    is_mac,
                     &shortcuts::KEYS_SYNTH,
                     "Options > Program Synth from Keyboard",
                 ),
@@ -786,7 +791,7 @@ mod tests {
                 .collect()
         };
         let keys = [
-            "N", "O", "S", "I", "Z", "X", "C", "V", "D", "B", "F", "G", "Period",
+            "N", "O", "S", "I", "Z", "X", "C", "V", "D", "B", "R", "F", "G", "Period",
         ];
         // Mods > Info (task-336) is the one shifted row here, after File > Info
         let want = |cmd: &str, shifted: &str| -> Vec<String> {

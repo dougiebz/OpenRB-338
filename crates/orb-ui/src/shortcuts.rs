@@ -35,6 +35,9 @@ pub const DUPLICATE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND
 /// Edit > Randomize 303 Pattern (this fork's addition): B for bass line. Not Cmd/Ctrl+R, which
 /// reloads the web page.
 pub const RANDOMIZE_303: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
+/// Generate > Generate All Four Rows (this fork's addition): Cmd+R on the Mac, Ctrl+R on
+/// Windows (Doug's choice). The web page's browser takes it for a reload first.
+pub const GENERATE_ROWS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 /// Ctrl/Cmd+E: the focused row's pattern editor, Edit > 303-1, 303-2, 808 or 909 Pattern
 /// Editor... (tasks 274, 280, 281 and 290).
 pub const PATTERN_EDITOR: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
