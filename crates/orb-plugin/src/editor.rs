@@ -1372,6 +1372,7 @@ impl Embed for EditorEmbed {
             Mode::Latch => PluginMode::Latch,
             Mode::Gate => PluginMode::Gate,
             Mode::Note => PluginMode::Note,
+            Mode::Song => PluginMode::Song,
         })
     }
 
@@ -1404,6 +1405,7 @@ impl Embed for EditorEmbed {
             PluginMode::Latch => Mode::Latch,
             PluginMode::Gate => Mode::Gate,
             PluginMode::Note => Mode::Note,
+            PluginMode::Song => Mode::Song,
         });
     }
 

@@ -153,6 +153,8 @@ pub enum PluginMode {
     Gate,
     /// Notes play the instruments.
     Note,
+    /// This fork's Song Mode: the song plays as an arrangement, following the host.
+    Song,
 }
 
 /// The plugin format of an editor ([`Embed::format`]).
@@ -677,7 +679,12 @@ impl App {
             return;
         };
         let mode = p.embed.mode().unwrap_or(PluginMode::Note);
-        let current = MODE_ITEMS.iter().position(|(m, _)| *m == mode).unwrap_or(2);
+        // this fork's Song Mode has no row of its own: none is lit and the pointer stands up
+        let song = mode == PluginMode::Song;
+        let current = MODE_ITEMS
+            .iter()
+            .position(|(m, _)| *m == mode)
+            .unwrap_or(if song { 0 } else { 2 });
         if let Some(format) = p.embed.format() {
             let name = match format {
                 PluginFormat::Vst3 => "plugin_logo_vst3",
@@ -700,12 +707,18 @@ impl App {
         let rc = PLUGIN_MODE_KNOB_RADIUS;
         let hit = view.rect(cx - rc, cy - rc, 2.0 * rc, 2.0 * rc);
         let pivot = Vec2::new(k.cx / k.w, k.cy / k.h);
-        let angle = PLUGIN_MODE_ANGLES[current].to_radians();
+        let angle = if song {
+            0.0
+        } else {
+            PLUGIN_MODE_ANGLES[current].to_radians()
+        };
         crate::app::paint_part_rotated(ui, "knob_gray_pointer", knob, Some((angle, pivot)));
         let (lx, ly) = (PLUGIN_MODE_LED_X, PLUGIN_MODE_ROWS[current]);
-        crate::app::paint_part(ui, "led_mode_on", view.rect(lx - 5.5, ly - 5.5, 11.0, 11.0));
+        if !song {
+            crate::app::paint_part(ui, "led_mode_on", view.rect(lx - 5.5, ly - 5.5, 11.0, 11.0));
+        }
         for (i, y) in PLUGIN_MODE_ROWS.into_iter().enumerate() {
-            let state = if i == current { "on" } else { "off" };
+            let state = if i == current && !song { "on" } else { "off" };
             let r = view.rect(lx + 5.5, y - 5.0, 62.0, 10.0);
             crate::app::paint_part(ui, &format!("mode_label_{i}_{state}"), r);
         }
@@ -737,7 +750,7 @@ impl App {
         {
             chosen = Some(drag_mode(start, d.y / view.scale));
         }
-        if let Some(i) = chosen.filter(|&i| i != current) {
+        if let Some(i) = chosen.filter(|&i| song || i != current) {
             self.command(Cmd::SetPluginMode(MODE_ITEMS[i].0));
         }
     }

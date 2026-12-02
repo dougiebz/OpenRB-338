@@ -213,6 +213,11 @@ pub enum Command {
     Gate { device: Device, gate: Gate },
     /// Song msg 35 `{0,m}`: song mode (`true`) or pattern mode.
     SongMode(bool),
+    /// This fork's plugin song mode: hold a device controller against the song's track while
+    /// the host automates it ([`Engine::hold_ctrl`]). Not a message of the original's.
+    Hold { device: Device, ctrl: u8 },
+    /// This fork's: every hold let go ([`Engine::release_holds`]).
+    ReleaseHolds,
     /// Song msg 35 `{2,v}`: record on or off ([`Engine::set_record`]; off merges the recording).
     Record(bool),
     /// Song msg 35 `{3,v}`.
@@ -928,6 +933,8 @@ impl Audio {
             }
             Command::Gate { device, gate } => self.target().set_gate(device, gate),
             Command::SongMode(on) => self.target().set_song_mode(on as u8),
+            Command::Hold { device, ctrl } => self.target().hold_ctrl(device, ctrl),
+            Command::ReleaseHolds => self.target().release_holds(),
             Command::Record(on) => self.target().set_record(on as u8),
             Command::LoopOn(on) => self.target().set_loop_on(on as u8),
             Command::LoopStart(t) => self.target().set_loop_start(t),

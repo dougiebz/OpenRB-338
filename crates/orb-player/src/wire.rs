@@ -359,6 +359,8 @@ mod c {
     pub const PREVIEW_AUDIO: u8 = 32;
     pub const PREVIEW_STOP: u8 = 33;
     pub const PANIC: u8 = 34;
+    pub const HOLD: u8 = 35;
+    pub const RELEASE_HOLDS: u8 = 36;
 }
 
 fn write_note_clock(w: &mut W, n: &NoteClock) {
@@ -581,6 +583,12 @@ fn write_command(w: &mut W, cmd: &Command) -> bool {
         }
         Command::PreviewStop => w.u8(c::PREVIEW_STOP),
         Command::Panic => w.u8(c::PANIC),
+        Command::Hold { device, ctrl } => {
+            w.u8(c::HOLD);
+            w.device(*device);
+            w.u8(*ctrl);
+        }
+        Command::ReleaseHolds => w.u8(c::RELEASE_HOLDS),
         Command::Load(_) | Command::Mod(_) | Command::Preview(_) => return false,
     }
     true
@@ -678,6 +686,11 @@ fn read_command(r: &mut Rd) -> R<Command> {
         }
         c::PREVIEW_STOP => Command::PreviewStop,
         c::PANIC => Command::Panic,
+        c::HOLD => Command::Hold {
+            device: r.device()?,
+            ctrl: r.u8()?,
+        },
+        c::RELEASE_HOLDS => Command::ReleaseHolds,
         _ => return Err(Malformed),
     })
 }
@@ -1200,6 +1213,11 @@ mod tests {
             },
             Command::PreviewStop,
             Command::Panic,
+            Command::Hold {
+                device: Device::Tb303_1,
+                ctrl: 3,
+            },
+            Command::ReleaseHolds,
         ];
         for c in all {
             let mut a = W::default();

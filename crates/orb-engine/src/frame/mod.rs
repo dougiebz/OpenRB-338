@@ -1832,6 +1832,17 @@ impl Engine {
         f.seq.locate(tick as i32, &mut f.devices);
     }
 
+    /// Not in the original (this fork's plugin song mode): holds a device controller against
+    /// the song's track ([`crate::seq::Sequencer::hold_ctrl`]).
+    pub fn hold_ctrl(&mut self, device: crate::song::Device, ctrl: u8) {
+        self.frame.seq.hold_ctrl(device, ctrl);
+    }
+
+    /// Not in the original: every hold let go ([`crate::seq::Sequencer::release_holds`]).
+    pub fn release_holds(&mut self) {
+        self.frame.seq.release_holds();
+    }
+
     /// The position alone (`sub_1001F8B0`; [`crate::seq::Sequencer::set_pos`]).
     pub fn set_position(&mut self, pos: f64) {
         self.frame.seq.set_pos(pos);
