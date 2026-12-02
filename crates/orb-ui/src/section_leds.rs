@@ -19,9 +19,14 @@ use crate::settings::Theme;
 pub const FLASH: f64 = crate::embed::MIDI_FLASH;
 
 /// Section 303-1's LED in panel pixels (x, y, w, h) on the modern skin: right of "BANK:",
-/// right-aligned with the bank buttons (x 20.3..81.7), between the pattern buttons' bottom
-/// (103.8) and the bank buttons' top (115.6). The other sections are [`ROW`] lower each.
-pub const MODERN: (f32, f32, f32, f32) = (72.5, 105.7, 9.0, 9.0);
+/// between the pattern buttons' bottom (103.8) and the bank buttons' top (115.6). The other
+/// sections are [`ROW`] lower each.
+///
+/// 7 x 7 is the art's own size, as the compressor's gain-reduction LEDs draw it. Drawn larger
+/// (it was 9 x 9) the part is denser than `PREVIEW_DENSITY` allows at the panel's own size, so
+/// the first frames rasterize a preview and a background thread asks for a repaint when the
+/// full size is done, at a time no frame can predict: a still panel then asked for a repaint.
+pub const MODERN: (f32, f32, f32, f32) = (73.5, 106.7, 7.0, 7.0);
 /// The same on the classic skin (`assets/ui/classic.tsv`): its pattern strip draws "BANK:" and
 /// the buttons where the modern one does, so the place is the same.
 pub const CLASSIC: (f32, f32, f32, f32) = MODERN;
