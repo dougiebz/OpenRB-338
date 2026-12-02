@@ -24,7 +24,7 @@ use egui::{Color32, Context, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui
 use crate::app::App;
 use crate::drum_editor::{AC, DRUMS, DrumAct, Entry, Machine, cell};
 use crate::editor_frame::STEPS;
-use crate::palette::{AMBER, BG, INK, INK_DIM, SLATE_DARK, SLATE_LINE};
+use crate::palette::{AMBER, BG, INK, SLATE_DARK, SLATE_LINE};
 use crate::pattern_editor::{Act, Flag};
 use crate::row_menu::Target;
 
@@ -501,15 +501,28 @@ impl App {
         for (i, name) in ["Accent", "Slide"].iter().enumerate() {
             let y = flags.top() + i as f32 * row_h;
             let row = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), row_h));
-            painter.rect_filled(row, 0.0, if i == 0 { SLATE_DARK } else { BG });
+            let fill = if i == 0 {
+                crate::palette::CONTROL_ROW
+            } else {
+                crate::palette::CONTROL_ROW_ALT
+            };
+            painter.rect_filled(row, 0.0, fill);
+            crate::editor_frame::control_edge(&painter, row);
             painter.text(
-                pos2(rect.left() + 4.0, row.center().y),
+                pos2(rect.left() + 7.0, row.center().y),
                 egui::Align2::LEFT_CENTER,
                 *name,
                 font.clone(),
-                INK_DIM,
+                crate::palette::CONTROL_INK,
             );
         }
+        painter.line_segment(
+            [
+                pos2(rect.left(), flags.top() - GAP_H / 2.0),
+                pos2(rect.right(), flags.top() - GAP_H / 2.0),
+            ],
+            Stroke::new(2.0, crate::palette::CONTROL_EDGE),
+        );
         paint_steps(&painter, roll.union(flags), col_w, len, self.big_playing(r));
         // the notes
         for s in 0..STEPS {
@@ -547,7 +560,14 @@ impl App {
                     painter.rect_filled(
                         c.shrink(3.0),
                         CornerRadius::same(2),
-                        fade(if fi == 0 { ACCENT } else { AMBER }, past),
+                        fade(
+                            if fi == 0 {
+                                ACCENT
+                            } else {
+                                crate::palette::SLIDE_CELL
+                            },
+                            past,
+                        ),
                     );
                 }
             }
@@ -638,14 +658,33 @@ impl App {
         for i in 0..rows {
             let y = row_y(i);
             let row = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), row_h));
-            painter.rect_filled(row, 0.0, if i % 2 == 0 { SLATE_DARK } else { BG });
+            // this fork: the AC row is a control lane, in violet
+            let control = i == DRUMS;
+            let fill = match (control, i % 2 == 0) {
+                (true, _) => crate::palette::CONTROL_ROW,
+                (false, true) => SLATE_DARK,
+                (false, false) => BG,
+            };
+            painter.rect_filled(row, 0.0, fill);
+            if control {
+                crate::editor_frame::control_edge(&painter, row);
+                let y = row.top() - GAP_H / 2.0;
+                painter.line_segment(
+                    [pos2(rect.left(), y), pos2(rect.right(), y)],
+                    Stroke::new(2.0, crate::palette::CONTROL_EDGE),
+                );
+            }
             let label = labels.get(i).copied().unwrap_or("AC");
             painter.text(
-                pos2(rect.left() + 6.0, row.center().y),
+                pos2(rect.left() + 7.0, row.center().y),
                 egui::Align2::LEFT_CENTER,
                 label,
                 font.clone(),
-                INK,
+                if control {
+                    crate::palette::CONTROL_INK
+                } else {
+                    INK
+                },
             );
         }
         let whole = Rect::from_min_max(
@@ -657,6 +696,7 @@ impl App {
             for s in 0..STEPS {
                 let v = cell(b, s, column(i));
                 if let Some(c) = m.color(v) {
+                    let c = if i == DRUMS { ACCENT } else { c };
                     let r = Rect::from_min_size(
                         pos2(grid_x + s as f32 * col_w, row_y(i)),
                         vec2(col_w, row_h),

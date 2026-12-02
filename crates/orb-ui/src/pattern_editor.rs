@@ -63,6 +63,17 @@ impl Flag {
         }
     }
 
+    /// The color of its cells (this fork's: each control lane its own).
+    pub fn color(self) -> Color32 {
+        use crate::palette::{ACCENT_CELL, DOWN_CELL, SLIDE_CELL, UP_CELL};
+        match self {
+            Flag::Up => UP_CELL,
+            Flag::Down => DOWN_CELL,
+            Flag::Accent => ACCENT_CELL,
+            Flag::Slide => SLIDE_CELL,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Flag::Up => "Up",
@@ -798,9 +809,10 @@ fn window_ui(ui: &mut Ui, e: &mut Editor, s: &Shown, acts: &mut Vec<Act>) -> boo
         acts.push(Act::Transpose { up: false });
     }
 
-    // ---- the divider between the piano roll and the flag rows ----
+    // ---- the divider between the piano roll and the flag rows (this fork: the control lanes'
+    // violet line) ----
     let (split, _) = ui.allocate_exact_size(vec2(block_w, SPLIT_H), Sense::hover());
-    frame::divider(&painter, split, grid.right());
+    frame::control_divider(&painter, split, grid.right());
 
     // ---- the flag rows ----
     let frows = Flag::ALL.len();
@@ -817,20 +829,28 @@ fn window_ui(ui: &mut Ui, e: &mut Editor, s: &Shown, acts: &mut Vec<Act>) -> boo
             egui::Align2::RIGHT_CENTER,
             f.label(),
             egui::FontId::proportional(LABEL_SIZE),
-            INK_DIM,
+            crate::palette::CONTROL_INK,
         );
         let row = Rect::from_min_size(
             pos2(flags.left(), flags.top() + r as f32 * CELL_H),
             vec2(grid_w, CELL_H),
         );
-        painter.rect_filled(row, 0.0, if r % 2 == 0 { WHITE_ROW } else { BLACK_ROW });
+        // this fork: the control lanes in violet, apart from the note lanes
+        let fill = if r % 2 == 0 {
+            crate::palette::CONTROL_ROW
+        } else {
+            crate::palette::CONTROL_ROW_ALT
+        };
+        painter.rect_filled(row, 0.0, fill);
+        let whole = Rect::from_min_max(pos2(block.left(), row.top()), row.max);
+        frame::control_edge(&painter, whole);
     }
     paint_columns(&painter, flags, len, s.playing);
     for (r, f) in Flag::ALL.into_iter().enumerate() {
         for st in 0..STEPS {
             if flag(&s.bytes, st, f) {
                 let c = cell_rect(flags, st, r).shrink2(vec2(4.0, 4.0));
-                painter.rect_filled(c, CornerRadius::same(2), dimmed(AMBER, st >= len));
+                painter.rect_filled(c, CornerRadius::same(2), dimmed(f.color(), st >= len));
             }
         }
     }
