@@ -76,7 +76,7 @@ pub fn write(dir: &Path, stamp: &str, g: &Groove) -> Result<PathBuf, String> {
 }
 
 /// The time now, UTC, as `YYYY-MM-DD_HHMMSS` (the file name) and `YYYY-MM-DD HH:MM UTC`.
-fn stamp_now() -> (String, String) {
+pub(crate) fn stamp_now() -> (String, String) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs()) as i64;

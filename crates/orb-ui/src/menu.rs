@@ -183,6 +183,8 @@ pub enum Cmd {
     ToggleRemote,
     /// Options > Remote Control Info... (the address, the token, the `claude mcp add` line).
     RemoteInfo,
+    /// Options > Pattern Library... ([`crate::library`]; this fork's addition).
+    PatternLibrary,
     /// Grooves > Save Groove, Ctrl/Cmd+Shift+S ([`App::save_groove`]; this fork's addition).
     SaveGroove,
     /// Grooves > a groove ([`App::load_groove`]).
@@ -1450,6 +1452,7 @@ impl App {
                 }
             }
             Cmd::RemoteInfo => self.remote_window = true,
+            Cmd::PatternLibrary => self.open_library_window(),
             Cmd::SaveGroove => self.save_groove(),
             Cmd::LoadGroove(p) => self.load_groove(&p),
             Cmd::GenStep(forward) => self.gen_step_target(forward),
@@ -2842,6 +2845,10 @@ impl App {
                 }
                 if item(ui, "Remote Control Info...", None) {
                     *cmd = Some(Cmd::RemoteInfo);
+                }
+                ui.separator();
+                if item(ui, "Pattern Library...", None) {
+                    *cmd = Some(Cmd::PatternLibrary);
                 }
             }
             // the keyboard modes: none in a plugin's editor (task-201); the plugin's mode is the

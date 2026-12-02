@@ -274,6 +274,9 @@ pub struct Settings {
     /// its token. Stored as the bool `remote_on` and the string `remote_token`.
     pub remote_on: bool,
     pub remote_token: String,
+    /// This fork's pattern library (`crate::library`): whether the first start opened its
+    /// window already. Stored as the bool `library_asked` (false when absent).
+    pub library_asked: bool,
     /// Where this was read from and is written to (`None`: never persisted, as in tests).
     pub file: Option<PathBuf>,
     /// Whether `file` is the portable `OpenRB-338.toml` next to the program (task-289): a
@@ -326,6 +329,7 @@ pub struct Values {
     section_midi_leds: bool,
     remote_on: bool,
     remote_token: String,
+    library_asked: bool,
 }
 
 /// Equal when the public fields are (the save bookkeeping is not compared).
@@ -357,6 +361,7 @@ impl Default for Settings {
             section_midi_leds: true,
             remote_on: false,
             remote_token: String::new(),
+            library_asked: false,
             file: None,
             portable: false,
             warned: false,
@@ -463,6 +468,7 @@ struct Stored<'a> {
     remote_on: bool,
     #[serde(skip_serializing_if = "str::is_empty")]
     remote_token: &'a str,
+    library_asked: bool,
     // a table, so last
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     preferred_mods: BTreeMap<&'a str, &'a str>,
@@ -606,6 +612,9 @@ impl Settings {
         if let Some(t) = table.get("remote_token").and_then(|v| v.as_str()) {
             s.remote_token = t.to_string();
         }
+        if let Some(b) = table.get("library_asked").and_then(|v| v.as_bool()) {
+            s.library_asked = b;
+        }
         s.songs_dir = table.get("songs_dir").and_then(path_of);
         s.mods_dir = table.get("mods_dir").and_then(path_of);
         s.last_song_dir = table.get("last_song_dir").and_then(path_of);
@@ -696,6 +705,7 @@ impl Settings {
             section_midi_leds: self.section_midi_leds,
             remote_on: self.remote_on,
             remote_token: self.remote_token.clone(),
+            library_asked: self.library_asked,
         }
     }
 
@@ -760,6 +770,9 @@ impl Settings {
         }
         if set("remote_token") || v.remote_token != b.remote_token {
             m.remote_token = v.remote_token.clone();
+        }
+        if set("library_asked") || v.library_asked != b.library_asked {
+            m.library_asked = v.library_asked;
         }
         if self.noted.is_empty() && v.recent != b.recent {
             // The list was assigned as a whole.
@@ -827,6 +840,12 @@ impl Settings {
     pub fn set_startup_sound(&mut self, on: bool) {
         self.startup_sound = on;
         self.dirty.insert("startup_sound".into());
+    }
+
+    /// Sets `library_asked` (this fork's pattern library); the next save writes it.
+    pub fn set_library_asked(&mut self, on: bool) {
+        self.library_asked = on;
+        self.dirty.insert("library_asked".into());
     }
 
     /// Sets `remote_on` (this fork's remote control); the next save writes it.
@@ -979,6 +998,7 @@ impl Settings {
             section_midi_leds: m.section_midi_leds,
             remote_on: m.remote_on,
             remote_token: &m.remote_token,
+            library_asked: m.library_asked,
             preferred_mods: m
                 .preferred_mods
                 .iter()

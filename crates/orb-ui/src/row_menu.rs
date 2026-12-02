@@ -55,6 +55,8 @@ pub enum RowCmd {
         column: usize,
         right: bool,
     },
+    /// The pattern library ([`crate::library`]).
+    Library(crate::library::LibCmd),
     /// The 909: a flam on or off at a step.
     Flam {
         column: usize,
@@ -70,6 +72,9 @@ pub struct MenuInfo {
     pub lanes: [String; 12],
     /// The generator history's place for the row ([`crate::gen_history`]).
     pub history: Option<(usize, usize)>,
+    /// The pattern library: the row's last library pattern (1-based) and the patterns of the
+    /// row's device; `None` when there is no library yet.
+    pub library: Option<(Option<usize>, usize)>,
 }
 
 impl MenuInfo {
@@ -88,6 +93,10 @@ impl MenuInfo {
             style,
             lanes,
             history: app.gen_history[r.min(3)].position(),
+            library: app.lib.lib.as_ref().map(|l| {
+                let d = crate::library::device_of_row(r);
+                (app.lib.pos[r.min(3)].map(|i| i + 1), l.patterns[d].count())
+            }),
         }
     }
 }
@@ -207,6 +216,57 @@ pub fn menu(ui: &mut Ui, t: Target, info: &MenuInfo, out: &mut Option<RowCmd>) {
             item(ui, "Next Generated".into(), RowCmd::GenStep(true));
         });
     }
+    {
+        use crate::library::{LibCmd, group};
+        match info.library {
+            Some((pos, n)) if n > 0 => {
+                ui.menu_button(format!("Library ({} patterns)", group(n)), |ui| {
+                    item(
+                        ui,
+                        "Random Library Pattern".into(),
+                        RowCmd::Library(LibCmd::RandomPattern),
+                    );
+                    let at = pos.map_or(String::new(), |i| {
+                        format!(" ({} of {})", group(i), group(n))
+                    });
+                    item(
+                        ui,
+                        format!("Previous Library Pattern{at}"),
+                        RowCmd::Library(LibCmd::StepPattern(false)),
+                    );
+                    item(
+                        ui,
+                        "Next Library Pattern".into(),
+                        RowCmd::Library(LibCmd::StepPattern(true)),
+                    );
+                    ui.separator();
+                    ui.add_enabled_ui(pos.is_some(), |ui| {
+                        item(
+                            ui,
+                            "Sound of This Pattern's Song".into(),
+                            RowCmd::Library(LibCmd::PatternSound),
+                        );
+                    });
+                    item(
+                        ui,
+                        "Random Library Sound".into(),
+                        RowCmd::Library(LibCmd::RandomSound),
+                    );
+                    ui.separator();
+                    item(
+                        ui,
+                        "Pattern Library...".into(),
+                        RowCmd::Library(LibCmd::Open),
+                    );
+                });
+            }
+            _ => item(
+                ui,
+                "Pattern Library...".into(),
+                RowCmd::Library(LibCmd::Open),
+            ),
+        }
+    }
     item(ui, "Copy Pattern".into(), RowCmd::CopyPattern);
     item(ui, "Paste Pattern".into(), RowCmd::PastePattern);
     item(ui, "Clear Pattern".into(), RowCmd::ClearPattern);
@@ -324,6 +384,10 @@ impl App {
             }
             RowCmd::GenStep(forward) => {
                 self.gen_step(r, p, forward);
+                return;
+            }
+            RowCmd::Library(lc) => {
+                self.library_cmd(r, p, lc);
                 return;
             }
             RowCmd::ClearFlag(f) if r < 2 => (flag_cleared(&b, f), "Clear Row"),

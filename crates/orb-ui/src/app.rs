@@ -167,6 +167,8 @@ pub struct App {
     pub(crate) remote: Option<crate::remote::Server>,
     pub(crate) remote_failed: bool,
     pub(crate) remote_window: bool,
+    /// The pattern library ([`crate::library`]; this fork's addition).
+    pub lib: crate::library::State,
     /// Edit > Full-Size Pattern Editor ([`crate::big_editor`]; this fork's addition).
     pub big_editor: crate::big_editor::BigEditor,
     /// The look the menu bar's ReBorn icon left, to go back to ([`App::toggle_reborn`]).
@@ -353,6 +355,7 @@ impl App {
             remote: None,
             remote_failed: false,
             remote_window: false,
+            lib: Default::default(),
             big_editor: Default::default(),
             before_reborn: None,
             editors: [
@@ -1615,6 +1618,8 @@ impl App {
         self.big_editor_ui(&ctx);
         self.remote_tick(&ctx);
         self.remote_window_ui(&ctx);
+        self.library_tick(&ctx);
+        self.library_window_ui(&ctx);
         self.about_ui(&ctx);
         self.key_help_ui(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1794,4 +1799,11 @@ pub fn save_png(path: &PathBuf, image: &egui::ColorImage) -> Result<(), image::I
         raw.extend_from_slice(&p.to_array());
     }
     image::save_buffer(path, &raw, w as u32, h as u32, image::ColorType::Rgba8)
+}
+
+impl App {
+    /// Whether the app takes a screenshot and ends (`--screenshot`).
+    pub fn takes_screenshot(&self) -> bool {
+        self.shot.is_some()
+    }
 }
