@@ -27,14 +27,16 @@ pub const SEAM: Color32 = Color32::from_rgb(0x14, 0x18, 0x1b);
 pub const TILE: f32 = 256.0;
 
 /// Paints the desk over `avail` (the window below the menu bar) and the panel's seam color
-/// under the panel of `view`, a skin `size` units wide and high (every skin keeps the panel's
-/// aspect, and the shadows are laid in the panel's 624 x 510 proportions around any skin).
+/// under the panel of `view`, a skin `size` units wide and high (the shadows are laid in the
+/// panel's pixels around any skin: the height is the panel's 510, the width the skin's
+/// aspect's, 624 for every skin of the panel's aspect and wider for this fork's ReBorn panel).
 pub fn paint(ui: &Ui, avail: Rect, view: &View, size: Vec2) {
     // the view in the panel's pixels (a skin in the panel's units: the same)
     let view = &View {
         origin: view.origin,
-        scale: view.scale / (PANEL_W / size.x),
+        scale: view.scale / (PANEL_H / size.y),
     };
+    let panel_w = PANEL_H * size.x / size.y;
     let painter = ui.painter();
     let mut m = Mesh::default();
     for (p, c) in [
@@ -48,7 +50,7 @@ pub fn paint(ui: &Ui, avail: Rect, view: &View, size: Vec2) {
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
     painter.add(Shape::mesh(m));
-    let unit = view.rect(0.0, 0.0, PANEL_W, PANEL_H);
+    let unit = view.rect(0.0, 0.0, panel_w, PANEL_H);
     let wide = unit.width() < avail.width() - 0.5;
     let tall = unit.height() < avail.height() - 0.5;
     // The tile only where the desk shows, and at one pixel per point whatever the density: its
@@ -83,7 +85,7 @@ pub fn paint(ui: &Ui, avail: Rect, view: &View, size: Vec2) {
         );
         blurred_rect(
             &mut shadow,
-            view.rect(616.0, 0.0, 20.0, PANEL_H),
+            view.rect(panel_w - (PANEL_W - 616.0), 0.0, 20.0, PANEL_H),
             5.0 * s,
             0.85,
         );
@@ -91,13 +93,13 @@ pub fn paint(ui: &Ui, avail: Rect, view: &View, size: Vec2) {
     if tall {
         blurred_rect(
             &mut shadow,
-            view.rect(0.0, -5.0, PANEL_W, 12.0),
+            view.rect(0.0, -5.0, panel_w, 12.0),
             5.0 * s,
             0.55,
         );
         blurred_rect(
             &mut shadow,
-            view.rect(0.0, 502.0, PANEL_W, 20.0),
+            view.rect(0.0, 502.0, panel_w, 20.0),
             5.0 * s,
             0.85,
         );

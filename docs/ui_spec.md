@@ -1356,7 +1356,7 @@ the window, `App::menu`; the headless panel tests run without it) and the comman
 | Edit | 303-1 Pattern Editor..., 303-2 Pattern Editor... (Ctrl+E, Cmd+E) | after a separator: opens the floating pattern editor of that 303 on its selected pattern, or brings it to the front and switches it to that pattern (section 23, tasks 274 and 290); disabled without a song; a plugin's Edit menu has every Edit item, with no shortcut texts (section 20) |
 | Edit | 808 Pattern Editor... (Ctrl+E, Cmd+E) | under the 303s': opens the floating 808 pattern editor on the TR-808's active pattern, or brings it to the front and switches it to that pattern (section 24, task-280); disabled without a song. Ctrl/Cmd+E opens the focused row's editor, so the menu writes its text on the item the key opens now: the 303-1's or the 303-2's with that 303 focused, the 808's with the 808 focused, the 909's with the 909 focused (tasks 280, 281 and 290) |
 | Edit | 909 Pattern Editor... (Ctrl+E, Cmd+E) | under the 808's: opens the floating 909 pattern editor on the TR-909's active pattern, or brings it to the front and switches it to that pattern (section 25, task-281); disabled without a song; the shortcut text is on it with the TR-909 focused |
-| View | Classic, Modern | two radio items directly in View, no submenu (the user's review of task-267, 2026-11-21): a radio choice of the main window's skin: Modern (the SVG panel, the default) or Classic (the original's panel from the kit's bitmaps, section 21); saved in the settings file at once (`theme`, section 17) and taken by the next run; the standalone app's only, a plugin's editor has no View menu (task-267) |
+| View | Classic, Modern, Photo, ReBorn | radio items directly in View, no submenu (the user's review of task-267, 2026-11-21): a radio choice of the main window's skin: Modern (the SVG panel), Classic (the original's panel from the kit's bitmaps, section 21), this fork's Photo (the default) and this fork's ReBorn (section 27); saved in the settings file at once (`theme`, section 17) and taken by the next run. **This fork:** a plugin's editor has a View menu too, with Photo and ReBorn only (`plugin_theme`, section 27) |
 | Mods | Standard ReBirth, a mod per file, Choose File... | the song's kit, checked (below) |
 | Mods | Refresh List | reads the Mods folder again (the list cache, below; task-101); directly after "Choose File..." with a separator after it, so the two form one group (task-118); the status line then says "Mod list refreshed: N mods in <folder> (+a, -b)" (what changed against the previous list, by file), a read error of the folder goes to the error message box (section 18.0) |
 | Mods | Demo Song | opens the `Demo.rbs` of the current song's mod (below); enabled only when that mod file has one, so never for "Standard ReBirth" (task-094) |
@@ -2885,3 +2885,52 @@ the keyboard are the standalone app's. What differs:
 - **A crash** shows the page's error box with the message and a Reload button, and logs the
   message and the stack to the browser's console; there is no crash log file.
 - The title of the browser tab is `<song> - OpenRB-338` (`<song>* - OpenRB-338` when modified), not the native window's title (task-326).
+
+## 27. ReBorn: the panel with a grid editor per row (this fork's addition, not upstream's)
+
+ReBorn is a fourth look beside Classic, Modern and Photo, chosen in View > ReBorn (the
+standalone app, `theme = "reborn"`) or in the plugin editor's View menu (Photo or ReBorn,
+`plugin_theme`, default `"photo"`; the standalone's `theme` is not changed by it). The purist
+looks are unchanged. Code: `crates/orb-ui/src/skin/reborn.rs` (the skin) and
+`crates/orb-ui/src/reborn.rs` (the grids).
+
+**Layout.** The photo panel unchanged, cut at x 456 (between the instrument rows and the
+mixer strips) and widened by a column 336 panel pixels wide: the ReBorn panel is 960 x 510.
+Every row of the table at or right of x 456 (the mixer strips, the effects, the master, the
+logo, the right wood) moves right by 336; the transport's background and the rows' focus areas
+(which straddle the cut) grow by 336, so a click in a grid also focuses its row. The controls
+keep their ids and order: the controller, the keys and the model are the photo skin's. The
+column is a dark brushed plate with the panel's seams at the rows' edges, "ReBorn / PATTERN
+GRID EDITOR" in the transport's band, and one display per row (x 461..787, the row's band less
+3 above and below), in which that row's grid editor is drawn.
+
+**Grids.** Each shows the row's selected pattern (the pattern editors' selection rule: it
+follows the panel, song playback and the mode switch). Header: the row's name, the pattern
+(A1..D8), SHUFFLE when the pattern's shuffle flag is on, and LEN with its value between two
+arrows (1..16). The step columns are 16 (the song format's patterns have at most 16 steps);
+the steps past the length are dimmed; the step the row plays is lit (a light column with an
+orange edge) while the song plays.
+- 303 rows: a 13-pitch piano roll (C to the C above, keys drawn at the left) over the 16
+  steps, then the UP, DOWN, ACC and SLIDE rows. A note is orange, red when the step has accent.
+  A click on an empty cell writes the note there, a click on the step's lit note makes the
+  step a rest, a drag paints notes along the line the mouse takes; a click on a flag row
+  toggles it, a drag sets the same value along the row (`pattern_editor::Act`).
+- 808 and 909 rows: the 11 instruments as the panel names them now (the 808's switched slots
+  by their switches), then the AC row. A click toggles a cell (the 808) or enters the 909's
+  value (Cycle off, low, high; or Low, High, Flam by the entry switch in the header, which is
+  the 909 pattern editor's own switch), a drag paints the first cell's value along its row
+  (`drum_editor::DrumAct`). Flam is a value of a 909 cell (3), as the song stores it, not a
+  row of its own. The 909's colors are the panel's (low orange, high red, flam green).
+
+Every edit goes through the pattern editors' commands (`App::editor_act`,
+`App::drum_editor_act`) and so through `App::write_pattern`: heard at once, the song marked
+modified, shown on the panel and in an open editor window, one level of Edit > Undo ("Undo
+Edit Pattern", "Undo Pattern Length"; a drag is one change), and kept in the plugin's state.
+The grids take no input while the file browser, a prompt or the error box is open.
+
+**Window.** The standalone fits the wider panel in its window as any skin (the desk around
+it). In the plugin, a change of look asks the host for the new panel's exact fit at the
+panel's present scale (`embed::fit_at`), the resize corner keeps the ReBorn panel's shape
+(`embed::corner_size_for`), and an editor that opens in ReBorn in a window of the photo
+panel's exact fit (a new instance's default 656 x 532) asks once for the ReBorn fit
+(992 x 532 at 1:1).

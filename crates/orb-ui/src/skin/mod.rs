@@ -19,6 +19,7 @@
 pub mod bitmaps;
 pub mod classic;
 pub mod fade;
+pub mod reborn;
 pub mod svg;
 pub mod table;
 

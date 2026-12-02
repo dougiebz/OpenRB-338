@@ -251,9 +251,14 @@ pub struct App {
     pub(crate) holds: Vec<crate::controller::Hold>,
     /// The look of the main window's panel (task-266): the theme's skin unless set.
     skin: Arc<dyn Skin>,
-    /// The SVG skin of the last theme that is not Classic (Modern or Photo): the one a
+    /// The skin of the last theme that is not Classic (Modern, Photo or ReBorn): the one a
     /// crossfade with the classic skin draws under it (task-268).
-    vector: Arc<crate::skin::svg::SvgSkin>,
+    vector: Arc<dyn Skin>,
+    /// This fork's ReBorn grid editors' state (`crate::reborn`).
+    pub(crate) reborn: crate::reborn::Grids,
+    /// The panel size (skin units) the plugin's window was fitted to before its View changed
+    /// the skin: the next frame asks the host for the new panel's fit (`App::plugin_refit`).
+    pub(crate) refit_from: Option<Vec2>,
     /// The crossfade between the skins in progress (task-268) and the classic overlay's alpha
     /// of the last frame (1 with the classic skin alone, 0 with the modern one alone).
     fade: Option<crate::skin::fade::Fade>,
@@ -374,6 +379,8 @@ impl App {
             holds: Vec::new(),
             skin: crate::skin::svg::modern(),
             vector: crate::skin::svg::modern(),
+            reborn: crate::reborn::Grids::default(),
+            refit_from: None,
             fade: None,
             overlay_alpha: 0.0,
             section_leds: Default::default(),
@@ -415,11 +422,13 @@ impl App {
         self.skin = skin;
     }
 
-    /// View > Classic / Modern / Photo (task-267): draws the main window's panel with the
-    /// classic, the modern or the photo skin from the next frame on and saves the choice in the
-    /// UI settings. Nothing in a plugin's editor, which has the photo skin only.
+    /// View > Classic / Modern / Photo / ReBorn (task-267; ReBorn is this fork's): draws the
+    /// main window's panel with the classic, the modern, the photo or the ReBorn skin from the
+    /// next frame on and saves the choice in the UI settings. A plugin's editor has Photo and
+    /// ReBorn only (its View menu, `plugin_theme`); the other themes do nothing there.
     pub fn set_theme(&mut self, theme: crate::settings::Theme) {
         if self.is_plugin() {
+            self.set_plugin_theme(theme);
             return;
         }
         let changed = self.settings.theme != theme;
@@ -431,7 +440,7 @@ impl App {
         // to the modern or photo one is over (`show`)
         let classic = theme == crate::settings::Theme::Classic;
         if !classic {
-            self.vector = crate::skin::svg::of_theme(theme);
+            self.vector = skin_of(theme);
             self.skin = self.vector.clone();
         }
         self.apply_theme();
@@ -464,11 +473,33 @@ impl App {
         self.fade.map(|_| self.overlay_alpha)
     }
 
-    /// The theme the main window shows: the settings' in the standalone app, Photo in a
-    /// plugin's editor.
+    /// The plugin editor's View > Photo or ReBorn (this fork's): the skin from the next frame
+    /// on, the choice saved (`plugin_theme`), and the host asked for the new panel's exact fit
+    /// at the panel's present scale ([`App::plugin_refit`]). Another theme does nothing.
+    fn set_plugin_theme(&mut self, theme: crate::settings::Theme) {
+        if !crate::settings::PLUGIN_THEMES.contains(&theme) || self.theme() == theme {
+            return;
+        }
+        let from = self.skin.layout().size;
+        self.settings.set_plugin_theme(theme);
+        if let Err(e) = self.settings.save() {
+            self.fail(e);
+        }
+        self.vector = skin_of(theme);
+        self.skin = self.vector.clone();
+        self.refit_from = Some(from);
+    }
+
+    /// The theme the main window shows: the settings' in the standalone app, the plugin's own
+    /// (`plugin_theme`: Photo or ReBorn) in a plugin's editor.
     pub fn theme(&self) -> crate::settings::Theme {
         if self.is_plugin() {
-            crate::settings::Theme::Photo
+            let t = self.settings.plugin_theme;
+            if crate::settings::PLUGIN_THEMES.contains(&t) {
+                t
+            } else {
+                crate::settings::Theme::Photo
+            }
         } else {
             self.settings.theme
         }
@@ -476,20 +507,20 @@ impl App {
 
     /// With the classic theme, the classic skin of the current kit: made when the kit changed
     /// (no mod: the built-in kit's bitmaps; a mod's set that cannot be used is reported once
-    /// and the built-in bitmaps are drawn). The modern and photo themes put their SVG skin in
-    /// place of the other one (settings loaded after the app was made); a skin of another kind
-    /// is left alone (a test may have set its own).
+    /// and the built-in bitmaps are drawn). The modern, photo and ReBorn themes put their skin
+    /// in place of another of the three (settings loaded after the app was made); a skin of
+    /// another kind is left alone (a test may have set its own).
     fn apply_theme(&mut self) {
         let theme = self.theme();
         if theme != crate::settings::Theme::Classic {
-            let want = crate::skin::svg::of_theme(theme);
-            let is = |s: &Arc<crate::skin::svg::SvgSkin>| {
-                std::ptr::addr_eq(Arc::as_ptr(&self.skin), Arc::as_ptr(s))
-            };
-            if self.fade.is_none()
-                && !is(&want)
-                && (is(&crate::skin::svg::modern()) || is(&crate::skin::svg::photo()))
-            {
+            let want = skin_of(theme);
+            let is = |s: &Arc<dyn Skin>| std::ptr::addr_eq(Arc::as_ptr(&self.skin), Arc::as_ptr(s));
+            let ours = [
+                crate::settings::Theme::Modern,
+                crate::settings::Theme::Photo,
+                crate::settings::Theme::Reborn,
+            ];
+            if self.fade.is_none() && !is(&want) && ours.into_iter().any(|t| is(&skin_of(t))) {
                 self.skin = want.clone();
             }
             self.vector = want;
@@ -1117,6 +1148,15 @@ fn first_frame_id() -> egui::Id {
     egui::Id::unique("orb-ui first frame")
 }
 
+/// The skin of a theme that is not Classic: the modern, the photo or this fork's ReBorn skin
+/// (Classic is the kit's, `skin::classic`; this gives the modern skin for it).
+pub fn skin_of(theme: crate::settings::Theme) -> Arc<dyn Skin> {
+    match theme {
+        crate::settings::Theme::Reborn => crate::skin::reborn::reborn(),
+        t => crate::skin::svg::of_theme(t),
+    }
+}
+
 /// The textures of the photo skin's photographs ([`art::photo_image`]), one per part name
 /// whatever the size it is drawn at, kept in the context's memory.
 #[derive(Clone, Default)]
@@ -1421,6 +1461,11 @@ impl App {
             } else {
                 skin.paint(ui, &view, &frame);
             }
+        }
+        // this fork's ReBorn grid editors, in the skin's inserted column (input and drawing)
+        if fading.is_none() && self.theme() == crate::settings::Theme::Reborn {
+            let input = self.browser.is_none() && !self.asking() && !self.error_open();
+            self.reborn_ui(ui, &view, input);
         }
         self.overlay_alpha = match &fading {
             Some((alpha, _)) => *alpha,
