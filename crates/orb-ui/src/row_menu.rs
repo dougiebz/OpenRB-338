@@ -38,6 +38,8 @@ pub enum RowCmd {
     CopyPattern,
     PastePattern,
     ClearPattern,
+    /// Back (false) or Forward (true) in the row's generator history.
+    GenStep(bool),
     /// Clear a 303 flag row on every step.
     ClearFlag(Flag),
     /// A drum row: a new row in the Generate menu's style, the rest of the pattern kept.
@@ -66,6 +68,8 @@ pub struct MenuInfo {
     pub row: usize,
     pub style: String,
     pub lanes: [String; 12],
+    /// The generator history's place for the row ([`crate::gen_history`]).
+    pub history: Option<(usize, usize)>,
 }
 
 impl MenuInfo {
@@ -83,6 +87,7 @@ impl MenuInfo {
             row: r,
             style,
             lanes,
+            history: app.gen_history[r.min(3)].position(),
         }
     }
 }
@@ -190,6 +195,18 @@ pub fn menu(ui: &mut Ui, t: Target, info: &MenuInfo, out: &mut Option<RowCmd>) {
         format!("Generate Pattern ({})", info.style),
         RowCmd::GeneratePattern,
     );
+    if let Some((n, of)) = info.history {
+        ui.add_enabled_ui(n > 1, |ui| {
+            item(
+                ui,
+                format!("Previous Generated ({n} of {of})"),
+                RowCmd::GenStep(false),
+            );
+        });
+        ui.add_enabled_ui(n < of, |ui| {
+            item(ui, "Next Generated".into(), RowCmd::GenStep(true));
+        });
+    }
     item(ui, "Copy Pattern".into(), RowCmd::CopyPattern);
     item(ui, "Paste Pattern".into(), RowCmd::PastePattern);
     item(ui, "Clear Pattern".into(), RowCmd::ClearPattern);
@@ -305,6 +322,10 @@ impl App {
                 self.clear_pattern_at(r, p);
                 return;
             }
+            RowCmd::GenStep(forward) => {
+                self.gen_step(r, p, forward);
+                return;
+            }
             RowCmd::ClearFlag(f) if r < 2 => (flag_cleared(&b, f), "Clear Row"),
             RowCmd::GenerateLane(column) if r >= 2 => {
                 let src = crate::stylegen::gen_drums(style, tr909, b[0] != 0, &mut self.rng);
@@ -325,7 +346,11 @@ impl App {
             }
             _ => return,
         };
-        self.write_pattern(r, p, &bytes, what);
+        if c == RowCmd::GeneratePattern {
+            self.gen_write(r, p, bytes, what);
+        } else {
+            self.write_pattern(r, p, &bytes, what);
+        }
         self.status = Some(format!("{}: {what}", crate::menu::ROW_NAMES[r]));
     }
 }

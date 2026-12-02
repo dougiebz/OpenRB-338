@@ -160,6 +160,8 @@ pub struct App {
     pub rng: crate::random303::Rng,
     /// The style of the Generate menu: an index of [`crate::stylegen::styles`] (0, Any).
     pub gen_style: usize,
+    /// The generator's history per row ([`crate::gen_history`]; this fork's addition).
+    pub gen_history: [crate::gen_history::History; 4],
     /// Edit > Full-Size Pattern Editor ([`crate::big_editor`]; this fork's addition).
     pub big_editor: crate::big_editor::BigEditor,
     /// The look the menu bar's ReBorn icon left, to go back to ([`App::toggle_reborn`]).
@@ -342,6 +344,7 @@ impl App {
             undo: None,
             rng: crate::random303::Rng::from_entropy(),
             gen_style: 0,
+            gen_history: Default::default(),
             big_editor: Default::default(),
             before_reborn: None,
             editors: [

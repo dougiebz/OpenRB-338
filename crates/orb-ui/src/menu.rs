@@ -179,6 +179,8 @@ pub enum Cmd {
     GenerateRows,
     /// The menu bar's ReBorn icon ([`App::toggle_reborn`]; this fork's addition).
     ToggleReborn,
+    /// Generate > Previous / Next Generated ([`App::gen_step_target`]; this fork's addition).
+    GenStep(bool),
     /// Edit > Full-Size Pattern Editor ([`App::open_big_editor`]; this fork's addition).
     BigEditor,
     /// Edit > Initialize Loop from Pattern Mode, the original's command 306 (song mode only;
@@ -1435,6 +1437,7 @@ impl App {
             Cmd::ModInfo => self.show_mod_info(),
             Cmd::SetTheme(t) => self.set_theme(t),
             Cmd::ToggleReborn => self.toggle_reborn(),
+            Cmd::GenStep(forward) => self.gen_step_target(forward),
             Cmd::ToggleVintage => {
                 let on = !self.panel.vintage;
                 self.panel.set_vintage(on);
@@ -1786,7 +1789,7 @@ impl App {
         let style = &crate::stylegen::styles()[self.gen_style];
         let shuffle = crate::stylegen::shuffle_flag(style, &mut self.rng);
         let bytes = gen_row(style, r, shuffle, &mut self.rng);
-        self.write_pattern(r, p, &bytes, "Generate Pattern");
+        self.gen_write(r, p, bytes, "Generate Pattern");
         self.status = Some(format!(
             "{}: {} generated ({})",
             ROW_NAMES[r],
@@ -1812,7 +1815,7 @@ impl App {
             let shuffle = set.shuffle.is_some()
                 && crate::stylegen::shuffle_flag_in_song(style, &mut self.rng);
             let bytes = gen_row(style, r, shuffle, &mut self.rng);
-            self.write_pattern(r, p, &bytes, "Generate All Four Rows");
+            self.gen_write(r, p, bytes, "Generate All Four Rows");
         }
         self.panel.set_tempo(set.tempo as i32 * 1000);
         if let Some(a) = set.shuffle {
@@ -2614,6 +2617,20 @@ impl App {
             );
             if r.clicked() {
                 *cmd = Some(Cmd::GenerateRows);
+            }
+            // the generator's history of the focused row
+            let row = self.focused_editor().unwrap_or(self.panel.focus).min(3);
+            let h = &self.gen_history[row];
+            let place = h.position();
+            let text = match place {
+                Some((n, of)) => format!("Previous Generated ({n} of {of})"),
+                None => "Previous Generated".into(),
+            };
+            if item_if(ui, song && h.can_back(), &text, None).clicked() {
+                *cmd = Some(Cmd::GenStep(false));
+            }
+            if item_if(ui, song && h.can_forward(), "Next Generated", None).clicked() {
+                *cmd = Some(Cmd::GenStep(true));
             }
             ui.separator();
             for (i, s) in crate::stylegen::styles().iter().enumerate() {
