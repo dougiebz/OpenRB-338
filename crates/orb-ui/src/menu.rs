@@ -60,6 +60,9 @@ use crate::shortcuts;
 /// collection is File > Open from Collection... (task-174).
 pub const OPEN_ITEM: &str = "Open...";
 
+/// Options > Show MIDI LEDs per Section (this fork's, `crate::section_leds`).
+pub const SECTION_MIDI_LEDS: &str = "Show MIDI LEDs per Section";
+
 /// The height of the menu bar in points.
 pub const MENU_H: f32 = 22.0;
 
@@ -143,6 +146,9 @@ pub enum Cmd {
     ToggleVintage,
     /// "Play Mod Startup Sound" of the Options menu (the original's Edit > Preferences).
     ToggleStartupSound,
+    /// "Show MIDI LEDs per Section" of the Options menu: this fork's per-section MIDI LEDs
+    /// (`crate::section_leds`), in the standalone app and the plugin.
+    ToggleSectionMidiLeds,
     SetKeyMode(KeyMode),
     /// The plugin's pattern or note mode (the panel's mode selector, a plugin's editor only;
     /// task-217, task-231: the Options menu has no mode items).
@@ -1422,6 +1428,13 @@ impl App {
                     self.fail(e);
                 }
             }
+            Cmd::ToggleSectionMidiLeds => {
+                let on = !self.settings.section_midi_leds;
+                self.settings.set_section_midi_leds(on);
+                if let Err(e) = self.settings.save() {
+                    self.fail(e);
+                }
+            }
             Cmd::SetKeyMode(m) => self.key_mode = m,
             Cmd::SetPluginMode(m) => {
                 if let Some(e) = self.embed() {
@@ -2424,6 +2437,12 @@ impl App {
             let mut st = self.settings.startup_sound;
             if ui.checkbox(&mut st, "Play Mod Startup Sound").clicked() {
                 *cmd = Some(Cmd::ToggleStartupSound);
+                ui.close();
+            }
+            // this fork's per-section MIDI LEDs, the standalone app's and the plugin's
+            let mut leds = self.settings.section_midi_leds;
+            if ui.checkbox(&mut leds, SECTION_MIDI_LEDS).clicked() {
+                *cmd = Some(Cmd::ToggleSectionMidiLeds);
                 ui.close();
             }
             // the web page only (task-338): the collection is the page's

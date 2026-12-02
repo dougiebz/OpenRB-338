@@ -1451,7 +1451,13 @@ are pixel-identical):
   (`Embed::format`, `EditorEmbed::format`); the stand-in host of `editor_preview` reports `Vst3`.
 - The Sync LED is lit while the snapshot's `host_sync` is; the MIDI LED for 0.1 s after the
   snapshot's `midi_in` count changes (art part `led_transport_on`), in the preview too. The editor redraws at least
-  every 50 ms while open so that the LEDs follow.
+  every 50 ms while open so that the LEDs follow. This fork adds a MIDI LED per section (not
+  upstream's): `Snapshot::section_midi_in` counts each channel voice message on channels 1..4
+  (303-1, 303-2, 808, 909) for its section (`Core`'s message handler, before the preview's
+  early return, beside `midi_in`), and a small green LED right of each pattern strip's "BANK:"
+  label lights for 0.1 s when its count changes; channels 5..16 light only the transport's MIDI
+  LED. Options > Show MIDI LEDs per Section (on by default) hides them; `docs/ui_spec.md`, the
+  Options table. The counts only observe: nothing that renders reads them.
 - File has New, Open and Info (no Save, Save As, Export); nothing asks to save (the song lives
   in the host's project). File > Open loads the file into the plugin (`OrbParams::load_song`),
   sets the song's control values as host parameters; File > Open and File > New keep the

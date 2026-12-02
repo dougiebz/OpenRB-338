@@ -945,6 +945,9 @@ fn write_snapshot(w: &mut W, s: &Snapshot) {
     w.u64(s.output_errors);
     w.bool(s.host_sync);
     w.u64(s.midi_in);
+    for &n in &s.section_midi_in {
+        w.u64(n);
+    }
 }
 
 fn read_snapshot(r: &mut Rd) -> R<Snapshot> {
@@ -999,6 +1002,9 @@ fn read_snapshot(r: &mut Rd) -> R<Snapshot> {
     s.output_errors = r.u64()?;
     s.host_sync = r.bool()?;
     s.midi_in = r.u64()?;
+    for n in &mut s.section_midi_in {
+        *n = r.u64()?;
+    }
     Ok(s)
 }
 
@@ -1233,6 +1239,7 @@ mod tests {
             output_errors: 9,
             host_sync: true,
             midi_in: 77,
+            section_midi_in: [1, 2, 3, u64::MAX],
             ..Snapshot::default()
         };
         s.mixer.master = 12;

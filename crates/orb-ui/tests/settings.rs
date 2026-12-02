@@ -402,3 +402,35 @@ fn merged_recent_folders_are_deduped_and_limited() {
     assert_eq!(r.recent.iter().filter(|d| **d == p("/a3")).count(), 1);
     assert_eq!(b, r);
 }
+
+/// This fork's `section_midi_leds` (Options > Show MIDI LEDs per Section): on by default, on
+/// when an older file lacks the key, saved and read back, and merged like the other keys.
+#[test]
+fn the_section_midi_leds_key_defaults_on_and_round_trips() {
+    assert!(Settings::default().section_midi_leds);
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("OpenRB-338.toml");
+    // a file written before the key existed
+    fs::write(&file, "startup_sound = false\ntheme = \"classic\"\n").unwrap();
+    let mut s = Settings::load_from(&file);
+    assert!(!s.startup_sound, "the old keys are read");
+    assert!(s.section_midi_leds, "the missing key is on");
+    s.set_section_midi_leds(false);
+    s.save().unwrap();
+    let t: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert_eq!(t["section_midi_leds"].as_bool(), Some(false));
+    assert_eq!(
+        t["theme"].as_str(),
+        Some("classic"),
+        "the other keys are kept"
+    );
+    assert!(!Settings::load_from(&file).section_midi_leds);
+    // another instance's unrelated save keeps it
+    let mut other = Settings::load_from(&file);
+    other.set_startup_sound(true);
+    other.save().unwrap();
+    assert!(!Settings::load_from(&file).section_midi_leds);
+    // a wrong type is skipped: the default
+    fs::write(&file, "section_midi_leds = \"no\"\n").unwrap();
+    assert!(Settings::load_from(&file).section_midi_leds);
+}

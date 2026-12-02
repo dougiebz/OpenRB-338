@@ -40,6 +40,7 @@ pub mod pattern_json;
 pub mod plugin_usage;
 pub mod portable;
 pub mod routing_window;
+pub mod section_leds;
 pub mod session;
 pub mod settings;
 pub mod shortcuts;

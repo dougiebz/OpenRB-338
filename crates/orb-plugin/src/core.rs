@@ -541,6 +541,11 @@ impl Engine {
     fn message(&mut self, m: &Message) {
         // the MIDI LED counts it even in the preview, which ignores it
         self.audio.midi_received(1);
+        // this fork's per-section MIDI LEDs: a channel voice message on a section's channel
+        // (1..4), notes or not, counts for that section
+        if let Some(c) = m.channel() {
+            self.audio.section_midi_received(c);
+        }
         if self.previewing() {
             return;
         }

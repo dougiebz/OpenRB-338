@@ -4301,3 +4301,40 @@ fn cmd_shift_i_is_mods_info_and_cmd_i_is_file_info() {
     assert!(h.app.info_is_open(), "Cmd+I is File > Info");
     assert!(!h.app.mod_info_is_open(), "Cmd+I is not Mods > Info");
 }
+
+/// This fork's Options > Show MIDI LEDs per Section in the standalone app: on by default and
+/// drawn (dark: the standalone has no MIDI input yet), off hides the four LEDs, and each flip
+/// is saved at once.
+#[test]
+fn the_section_midi_leds_item_hides_the_leds_and_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("OpenRB-338.toml");
+    let mut h = Harness::new();
+    h.app.settings.file = Some(file.clone());
+    h.frame(vec![]);
+    assert!(h.app.settings.section_midi_leds);
+    assert_eq!(h.app.section_leds(), Some([false; 4]), "shown, dark");
+    h.app.command(Cmd::ToggleSectionMidiLeds);
+    h.frame(vec![]);
+    assert_eq!(h.app.section_leds(), None, "hidden");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("section_midi_leds = false\n"), "{text}");
+    h.app.command(Cmd::ToggleSectionMidiLeds);
+    h.frame(vec![]);
+    assert_eq!(h.app.section_leds(), Some([false; 4]));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("section_midi_leds = true\n"), "{text}");
+    assert!(!h.app.error_open());
+}
+
+/// The item is in the Options menu (the standalone app's; the plugin's editor shares the code).
+#[test]
+fn the_options_menu_has_the_section_midi_leds_item() {
+    let mut h = Harness::with_menu();
+    let options = h.text_rect("Options").expect("the Options menu");
+    h.click(options.center());
+    assert!(
+        h.text_rect(orb_ui::menu::SECTION_MIDI_LEDS).is_some(),
+        "the item shows"
+    );
+}
