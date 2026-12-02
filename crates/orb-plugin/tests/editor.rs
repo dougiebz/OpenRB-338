@@ -2194,3 +2194,25 @@ fn the_menu_bars_panic_button_stops_the_held_notes() {
     assert!(out(&mut h) <= 1.0 / 32768.0, "silent after the Panic");
     assert_eq!(h.params.values(), values);
 }
+
+/// This fork's: a host window resized to another shape than the panel's (letterboxed) asks,
+/// once the resize settles, for the panel's exact fit at the scale it took, and only once.
+#[test]
+fn a_letterboxed_plugin_window_asks_for_the_exact_fit() {
+    use orb_ui::embed::fit_at;
+    let mut h = Harness::new(with("303_accent0"));
+    h.frame(vec![]);
+    let fit = h.size;
+    // the host makes the window 200 points wider than the fit
+    h.size = Vec2::new(fit.x + 200.0, fit.y);
+    let mut asked = Vec::new();
+    for _ in 0..40 {
+        h.frame(vec![]);
+        asked.extend(h.commands.iter().filter_map(|c| match c {
+            ViewportCommand::InnerSize(s) => Some(*s),
+            _ => None,
+        }));
+    }
+    let want = fit_at(orb_ui::embed::PANEL, 1.0);
+    assert_eq!(asked, vec![want], "the fit, once");
+}

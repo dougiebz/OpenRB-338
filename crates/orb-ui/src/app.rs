@@ -279,7 +279,14 @@ pub struct App {
     /// The panel's pixels per panel pixel in the last frame, and the egui time until which a
     /// change of it counts as a resize in progress (`RESIZE_SETTLE_S`, task-179).
     last_px_scale: Option<f32>,
-    resize_until: f64,
+    pub(crate) resize_until: f64,
+    /// This fork's window fit (the standalone app): the panel scale before a View change to a
+    /// panel of another size, for the window to keep it ([`App::fit_window`]), and the size it
+    /// last asked the window for.
+    pub(crate) theme_scale: Option<f32>,
+    /// The panel's scale (points per panel unit) of the last frame.
+    pub(crate) last_view_scale: Option<f32>,
+    pub(crate) fit_asked: Option<Vec2>,
     /// The frames `show` has drawn.
     pub(crate) shown: u64,
     /// The plugin, when this is a plugin's editor (`App::embedded`, task-201).
@@ -398,6 +405,9 @@ impl App {
             frame_stats: FrameStats::from_env(),
             last_px_scale: None,
             resize_until: f64::NEG_INFINITY,
+            theme_scale: None,
+            last_view_scale: None,
+            fit_asked: None,
             shown: 0,
             plugin: None,
             #[cfg(target_arch = "wasm32")]
@@ -441,6 +451,10 @@ impl App {
             return;
         }
         let changed = self.settings.theme != theme;
+        if changed && skin_of(theme).layout().size != self.skin.layout().size {
+            // this fork: the window keeps the panel's scale for the new panel's size
+            self.theme_scale = self.last_view_scale;
+        }
         self.settings.set_theme(theme);
         if let Err(e) = self.settings.save() {
             self.fail(e);
@@ -1377,6 +1391,10 @@ impl App {
         let view = View::fit_size(area, ppp, layout.size);
         let now = ui.input(|i| i.time);
         self.track_resize(ui.ctx(), view.scale * ppp, now);
+        if !self.is_plugin() {
+            self.fit_window(ui.ctx(), &view, layout.size, avail, now);
+        }
+        self.last_view_scale = Some(view.scale);
         // the desk and the panel's shadows, around any skin
         crate::backdrop::paint(ui, avail, &view, layout.size);
         self.panel.held = None;
@@ -1597,6 +1615,37 @@ impl App {
     /// size (a content area of 20000 x 20000 points was seen on macOS, task-179), and the
     /// filtered parts at that size took seconds. It draws the desk only and asks for the next
     /// frame at once.
+    /// This fork's: no letterbox in the standalone app's window. After a View change to a
+    /// panel of another size (ReBorn is wider) the window takes the new panel at the scale the
+    /// old one had; after the user's resize settles ([`RESIZE_SETTLE_S`]) the window snaps to
+    /// the panel's shape at the scale the panel took (the larger side shrinks to it). Not while
+    /// the window is maximized or full screen, in a screenshot, or on the web page (the
+    /// browser's window is not the app's to size).
+    fn fit_window(&mut self, ctx: &egui::Context, view: &View, panel: Vec2, avail: Rect, now: f64) {
+        if cfg!(target_arch = "wasm32") || self.shot.is_some() {
+            return;
+        }
+        let fixed = ctx.input(|i| {
+            i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true)
+        });
+        let menu = if self.menu { MENU_H } else { 0.0 };
+        let scale = match self.theme_scale.take() {
+            Some(s) => s,
+            None if now >= self.resize_until + 0.05 => view.scale,
+            None => return,
+        };
+        if fixed {
+            return;
+        }
+        let want = (panel * scale + Vec2::new(0.0, menu)).round();
+        let have = Vec2::new(avail.width(), avail.height() + menu);
+        if (want - have).abs().max_elem() < 2.0 || self.fit_asked == Some(want) {
+            return;
+        }
+        self.fit_asked = Some(want);
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+    }
+
     fn track_resize(&mut self, ctx: &egui::Context, px_scale: f32, now: f64) {
         let first = self.last_px_scale.is_none();
         if self
