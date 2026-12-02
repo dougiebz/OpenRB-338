@@ -187,6 +187,12 @@ fn reborn_is_selectable_and_saved_and_old_files_load() {
         let (_d, f) = temp_settings(Some(t));
         assert_eq!(Settings::load_from(&f).plugin_theme, Theme::Photo, "{t}");
     }
+    let (_d, f) = temp_settings(Some("plugin_theme = \"modern\"\n"));
+    assert_eq!(
+        Settings::load_from(&f).plugin_theme,
+        Theme::Modern,
+        "the vector panel"
+    );
     let (_d, f) = temp_settings(Some("plugin_theme = \"reborn\"\n"));
     let mut s = Settings::load_from(&f);
     assert_eq!(s.plugin_theme, Theme::Reborn);

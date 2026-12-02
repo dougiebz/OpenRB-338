@@ -15,8 +15,8 @@
 //! `pattern_editor_909_pos` (the same of the 909 pattern editor, task-281),
 //! `section_midi_leds` (a bool, true by default and when absent: this fork's per-section MIDI
 //! LEDs, Options > Show MIDI LEDs per Section, `section_leds.rs`; not upstream's),
-//! `plugin_theme` (`"photo"`, the default, or `"reborn"`: the plugin editor's look, its View
-//! menu; this fork's, not upstream's),
+//! `plugin_theme` (`"photo"`, the default, `"modern"` or `"reborn"`: the plugin editor's look, its
+//! View menu; this fork's, not upstream's),
 //! the keys of the audio output (`audio_driver`, `audio_device`, `audio_device_name`,
 //! `audio_sample_rate`, `audio_buffer_size`: [`AudioChoice`], Options > Audio Output, task-191)
 //! and the table
@@ -142,15 +142,16 @@ impl AudioChoice {
     }
 }
 
-/// The looks the plugin's editor offers (its View menu; this fork's).
-pub const PLUGIN_THEMES: [Theme; 2] = [Theme::Photo, Theme::Reborn];
+/// The looks the plugin's editor offers (its View menu; this fork's): the maintainer's vector
+/// panel (Modern), the photo panel and ReBorn.
+pub const PLUGIN_THEMES: [Theme; 3] = [Theme::Modern, Theme::Photo, Theme::Reborn];
 
 /// The buffer sizes and rates a file may hold: anything else is skipped.
 const AUDIO_BUFFERS: std::ops::RangeInclusive<i64> = 16..=65536;
 const AUDIO_RATES: std::ops::RangeInclusive<i64> = 8000..=768_000;
 
 /// The look of the main window's panel (View > Classic / Modern / Photo, task-267, and this
-/// fork's ReBorn). The plugin's editor shows Photo or ReBorn ([`Settings::plugin_theme`]).
+/// fork's ReBorn). The plugin's editor shows Modern, Photo or ReBorn ([`Settings::plugin_theme`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     /// The SVG panel (`skin::svg::modern`).
@@ -249,8 +250,9 @@ pub struct Settings {
     /// the string `theme`, `"photo"` (the default), `"modern"`, `"classic"` or `"reborn"`;
     /// another value is skipped.
     pub theme: Theme,
-    /// The plugin editor's look (its View menu: Photo or ReBorn; this fork's). Stored as the
-    /// string `plugin_theme`, `"photo"` (the default) or `"reborn"`; another value is skipped.
+    /// The plugin editor's look (its View menu: Modern, Photo or ReBorn; this fork's). Stored as
+    /// the string `plugin_theme`, `"photo"` (the default), `"modern"` or `"reborn"`; another
+    /// value is skipped.
     pub plugin_theme: Theme,
     /// The 303-1 pattern editor window's left top in points (tasks 274 and 290), `None` until
     /// it is moved. Stored as the array `pattern_editor_303_1_pos`; the plugin neither reads
@@ -815,7 +817,8 @@ impl Settings {
         self.dirty.insert("theme".into());
     }
 
-    /// Sets the plugin editor's look (`plugin_theme`: Photo or ReBorn, anything else is Photo);
+    /// Sets the plugin editor's look (`plugin_theme`: Modern, Photo or ReBorn, anything else is
+    /// Photo);
     /// the next save writes it whatever the file holds.
     pub fn set_plugin_theme(&mut self, theme: Theme) {
         self.plugin_theme = if PLUGIN_THEMES.contains(&theme) {
