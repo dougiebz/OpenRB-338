@@ -115,6 +115,21 @@ const PATTERN: [[Key; 8]; 4] = [
     ],
 ];
 
+/// This fork's Shift+digit mixer keys: the control a shifted digit presses.
+pub fn mixer_key(k: Key) -> Option<&'static str> {
+    Some(match k {
+        Key::Num1 => "mixer1.mute",
+        Key::Num2 => "mixer2.mute",
+        Key::Num3 => "mixer3.mute",
+        Key::Num4 => "mixer4.mute",
+        Key::Num5 => "delay.on",
+        Key::Num6 => "dist.on",
+        Key::Num7 => "pcf.on",
+        Key::Num8 => "comp.on",
+        _ => return None,
+    })
+}
+
 /// The key an event stands for: its physical position, else (a platform that does not report
 /// it, or a scancode egui does not know) the logical key, which then follows the layout.
 pub fn position(key: Key, physical: Option<Key>) -> Key {
@@ -136,6 +151,13 @@ pub fn map(k: Key, shift: bool, mode: KeyMode, focus: usize) -> Option<Action> {
     let synth = mode == KeyMode::Synth;
     let is303 = focus < 2;
     let press = |id: &str| Some(Action::Press(id.into()));
+    // This fork's mixer keys, in both modes: Shift+1..4 mute and unmute the mixer channels
+    // (303-1, 303-2, 808, 909), Shift+5..8 turn the Delay, the Distortion, the PCF and the
+    // Compressor on and off. Shifted, as the digits alone select patterns or are the numpad's
+    // transport keys (egui cannot tell the numpad's digits from the main row's).
+    if shift && let Some(id) = mixer_key(k) {
+        return press(id);
+    }
     // Always active (the window's handler).
     match k {
         Key::Space => return Some(Action::PlayStop),
@@ -202,6 +224,28 @@ pub fn map(k: Key, shift: bool, mode: KeyMode, focus: usize) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shifted_digits_are_the_mixer_keys_in_both_modes() {
+        for mode in [KeyMode::Synth, KeyMode::Patterns] {
+            for focus in 0..4 {
+                let p = |id: &str| Some(Action::Press(id.into()));
+                assert_eq!(map(Key::Num1, true, mode, focus), p("mixer1.mute"));
+                assert_eq!(map(Key::Num4, true, mode, focus), p("mixer4.mute"));
+                assert_eq!(map(Key::Num5, true, mode, focus), p("delay.on"));
+                assert_eq!(map(Key::Num8, true, mode, focus), p("comp.on"));
+            }
+        }
+        // unshifted they stay what they were
+        assert_eq!(
+            map(Key::Num1, false, KeyMode::Synth, 0),
+            Some(Action::Locate(false))
+        );
+        assert_eq!(
+            map(Key::Num1, false, KeyMode::Patterns, 0),
+            Some(Action::Press("pattern1.pattern1".into()))
+        );
+    }
 
     #[test]
     fn missing_physical_key_falls_back_to_the_logical_one() {

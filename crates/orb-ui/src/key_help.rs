@@ -268,11 +268,13 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
             .iter()
             .enumerate()
             .map(|(b, &k)| {
-                bind(
+                let bd = bind(
                     k,
                     Scope::Patterns,
                     Want::Id(format!("pattern{}.pattern{}", r + 1, b + 1)),
-                )
+                );
+                // the digits with Shift are this fork's mixer keys
+                if r == 0 { bd.shift(Shift::No) } else { bd }
             })
             .collect();
         row(keys, what, binds)
@@ -357,6 +359,33 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                     ],
                 ),
                 row(
+                    "Shift+1 .. Shift+4",
+                    "Mute / unmute the mixer channels: 303-1, 303-2, 808, 909 (this fork's)",
+                    (1..=4)
+                        .map(|c| {
+                            bind(
+                                [Key::Num1, Key::Num2, Key::Num3, Key::Num4][c - 1],
+                                Scope::Always,
+                                id(&format!("mixer{c}.mute")),
+                            )
+                            .shift(Shift::Yes)
+                        })
+                        .collect(),
+                ),
+                row(
+                    "Shift+5 .. Shift+8",
+                    "Delay, Distortion, PCF, Compressor on / off (this fork's)",
+                    [
+                        (Key::Num5, "delay.on"),
+                        (Key::Num6, "dist.on"),
+                        (Key::Num7, "pcf.on"),
+                        (Key::Num8, "comp.on"),
+                    ]
+                    .into_iter()
+                    .map(|(k, i)| bind(k, Scope::Always, id(i)).shift(Shift::Yes))
+                    .collect(),
+                ),
+                row(
                     "Insert",
                     "Record",
                     vec![bind(Key::Insert, Scope::Always, id("transport.record"))],
@@ -420,24 +449,27 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                     "4 / 5",
                     "Rewind / Fast forward (Program Synth mode only)",
                     vec![
-                        bind(Key::Num4, Scope::Synth, Want::Arrow("transport.rewind")),
-                        bind(Key::Num5, Scope::Synth, Want::Arrow("transport.ff")),
+                        bind(Key::Num4, Scope::Synth, Want::Arrow("transport.rewind"))
+                            .shift(Shift::No),
+                        bind(Key::Num5, Scope::Synth, Want::Arrow("transport.ff")).shift(Shift::No),
                     ],
                 ),
                 row(
                     "7 / 8",
                     "Bar down / Bar up (Program Synth mode only)",
                     vec![
-                        bind(Key::Num7, Scope::Synth, Want::Arrow("transport.bar_down")),
-                        bind(Key::Num8, Scope::Synth, Want::Arrow("transport.bar_up")),
+                        bind(Key::Num7, Scope::Synth, Want::Arrow("transport.bar_down"))
+                            .shift(Shift::No),
+                        bind(Key::Num8, Scope::Synth, Want::Arrow("transport.bar_up"))
+                            .shift(Shift::No),
                     ],
                 ),
                 row(
                     "1 / 2",
                     "Locate to the loop start / end (Program Synth mode only)",
                     vec![
-                        bind(Key::Num1, Scope::Synth, Want::Locate(false)),
-                        bind(Key::Num2, Scope::Synth, Want::Locate(true)),
+                        bind(Key::Num1, Scope::Synth, Want::Locate(false)).shift(Shift::No),
+                        bind(Key::Num2, Scope::Synth, Want::Locate(true)).shift(Shift::No),
                     ],
                 ),
             ],

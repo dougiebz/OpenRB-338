@@ -131,3 +131,36 @@ fn ctrl_or_cmd_r_generates_all_four_rows() {
     }
     assert_eq!(h.app.undo_name(), Some("Generate All Four Rows"));
 }
+
+/// This fork's mixer keys: Shift+1 mutes and unmutes the 303-1's mixer channel, Shift+5 turns
+/// the Delay on and off (the keyboard's path, in the standalone app).
+#[test]
+fn shift_digits_mute_the_channels_and_switch_the_effects() {
+    let mut h = Harness::new(2);
+    let key = |k: egui::Key, pressed| Event::Key {
+        key: k,
+        physical_key: Some(k),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    };
+    let was = h.app.panel.toggle_on("mixer1.mute");
+    h.frame(vec![key(egui::Key::Num1, true)]);
+    h.frame(vec![key(egui::Key::Num1, false)]);
+    assert_ne!(
+        h.app.panel.toggle_on("mixer1.mute"),
+        was,
+        "Shift+1 flips channel 1"
+    );
+    h.frame(vec![key(egui::Key::Num1, true)]);
+    h.frame(vec![key(egui::Key::Num1, false)]);
+    assert_eq!(h.app.panel.toggle_on("mixer1.mute"), was, "and back");
+    let delay = h.app.panel.toggle_on("delay.on");
+    h.frame(vec![key(egui::Key::Num5, true)]);
+    h.frame(vec![key(egui::Key::Num5, false)]);
+    assert_ne!(
+        h.app.panel.toggle_on("delay.on"),
+        delay,
+        "Shift+5 flips the Delay"
+    );
+}
