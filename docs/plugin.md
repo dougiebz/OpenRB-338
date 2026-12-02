@@ -1340,6 +1340,51 @@ editor's close (Reaper unloads none while the project is open), and pinning the 
 post (`dlopen` of itself, released by a block outside the image) was not worth the code. The size of each resize (egui's `resized`) goes into
 the state (`editor_size`, logical points); the editor opens at it. No zoom presets (task-185).
 
+**The resize corner in the Audio Unit (this fork's addition).** The macOS Audio Unit is
+free-audio's clap-wrapper v0.17.0 around the CLAP. Logic Pro sizes its plugin window from
+the AU view's frame (`NSViewFrameDidChangeNotification`, per clap-wrapper's comment in
+`auv2_base_classes.h` `gui_request_resize`), and the user found no way to resize the AU from
+the window (Logic on an Intel iMac: "the au in logic is not resizable"), so the panel's corner
+is the AU's way to resize. The request path is the CLAP one above: `HostRoute::flush` calls nice-plug's
+`HostCallbacks::request_resize` (the fork's rev 250daef, `crates/nice-plug/src/wrapper/clap/wrapper.rs`
+2713-2737, `ClapHostCallbacks::request_resize`), which calls `clap_host_gui::request_resize` with
+the size in points; no patch of nice-plug is needed. clap-wrapper's `gui_request_resize`
+(`src/detail/auv2/auv2_base_classes.h`) sets the AU view's frame at once on the main thread
+(`auv2shared_mm_request_resize`, origin 0, 0), whose `-setFrame:` calls the CLAP's
+`gui.set_size` before it returns (`wrappedview.asinclude.mm`), which is the editor's
+`EditorHandle::set_size`; off the main thread it parks the size for its idle timer. The
+corner's own behavior, from the old `plugin-main` line (commits `2cf9f26`, `4b30fd4`, which the
+user found smooth in Logic's AU and Live's VST3):
+- The drag is the pointer's movement since the press, added to the window's size at the
+  press (`embed::corner_size`, unchanged rule). On macOS the movement is measured on the screen
+  (`editor::screen_pointer`, `+[NSEvent mouseLocation]`, through `Embed::screen_pointer`):
+  the view's coordinates move with the view while the host resizes it, so a drag measured in
+  them chases itself (seen on the old line in Logic's AU, fixed there by the same change). Elsewhere the window's own coordinates are used (egui's drag from the press).
+- A press that does not move asks for nothing: in a letterboxed window (another size than
+  the exact fit) a click used to snap the window to the fit.
+- The smallest size asked is the narrowest exact fit within the host's minimum window,
+  598 x 485 (`embed::min_fit`; it was half the panel, 344 x 277, below the 536 x 485 that
+  `adjust_logical` raises a host's size to, so VST3 and CLAP hosts showed a band, and the AU,
+  which asks no `adjust_size`, went below the minimum).
+- egui-baseview drops a button release that comes while the pointer is outside the view
+  (after baseview's `CursorLeft`, `window.rs` 845-848, it has no position for the release),
+  which would leave the drag running with the button up. On macOS the corner reads the button
+  from `+[NSEvent pressedMouseButtons]` and ends the drag when it is up. A drag that leaves the
+  view keeps going in egui 0.37 (`PointerGone` is not a release, `input_state/mod.rs`
+  1219-1228), and on the screen its movement is still read while egui has no position.
+- The grip's three light strokes each have a dark one beside them (`embed::GRIP_SHADOW`), so
+  they read as grooves on the photo skin's lit wood, where the light strokes alone were faint.
+
+Host-driven resizing (VST3 `checkSizeConstraint`/`onSize`, CLAP `gui.adjust_size`/`set_size`)
+is unchanged. Tests (`tests/editor.rs`): `a_click_on_the_corner_resizes_nothing` (wide and tall
+letterboxed windows, with and without the screen pointer), `the_corner_keeps_the_minimum_window`,
+`the_corner_drag_follows_the_pointer_on_the_screen` (a test screen pointer, the window's own
+coordinates jumping about meanwhile, the sizes through the host's callbacks after each frame:
+each the panel's exact fit, growing then shrinking with the pointer) and
+`a_release_the_window_missed_ends_the_corner_drag`; orb-ui's `embed` unit test checks
+`min_fit`. Not tested: the macOS code itself (`screen_pointer` is compiled only on macOS) and
+the AU in a host.
+
 **baseview's own requests (task-224).** Reaper crashed (stack overflow on the main thread,
 the user's check of 2026-11-16, CLAP) when its FX window switched from the parameter list to
 the plugin UI. nice-plug 0.4.2 spawns a CLAP editor in `gui.create` with no parent

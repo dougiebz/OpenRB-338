@@ -36,7 +36,9 @@ use orb_engine::samples::SampleSet;
 use orb_engine::song::Song;
 use orb_player::{Command, Snapshot, Tracks};
 use orb_ui::app::App;
-use orb_ui::embed::{Embed, MARGIN_X, MARGIN_Y, MENU_H, PluginFormat, PluginMode, SongView};
+use orb_ui::embed::{
+    Embed, MARGIN_X, MARGIN_Y, MENU_H, PluginFormat, PluginMode, ScreenPointer, SongView,
+};
 use orb_ui::layout::{MIN_WINDOW_H, MIN_WINDOW_W, PANEL_H, PANEL_W};
 use orb_ui::link::{Link, Port};
 use orb_ui::settings::Settings;
@@ -542,6 +544,19 @@ pub fn editor_app_with(
     route: Option<HostRoute>,
     drag: Option<Pending>,
 ) -> App {
+    editor_app_screen(params, gui, settings, route, drag, screen_pointer)
+}
+
+/// [`editor_app_with`] with the resize corner's pointer on the screen read from `screen`
+/// ([`Embed::screen_pointer`]; the editor's is [`screen_pointer`], tests give their own).
+pub fn editor_app_screen(
+    params: Arc<OrbParams>,
+    gui: GuiContext,
+    settings: Settings,
+    route: Option<HostRoute>,
+    drag: Option<Pending>,
+    screen: ScreenSource,
+) -> App {
     let port = PluginPort::new(params.clone(), gui.clone());
     let link = Link::with_port(
         Box::new(port),
@@ -551,7 +566,50 @@ pub fn editor_app_with(
     let mut embed = EditorEmbed::new(params, gui);
     embed.route = route;
     embed.drag = drag;
+    embed.screen = screen;
     App::embedded(Box::new(embed), link, settings)
+}
+
+/// Where the editor reads the pointer on the screen for the resize corner
+/// ([`Embed::screen_pointer`]).
+pub type ScreenSource = fn() -> Option<ScreenPointer>;
+
+/// The pointer on the screen (this fork's addition, for the resize corner of the Audio Unit,
+/// docs/plugin.md section 10): on macOS `+[NSEvent mouseLocation]` (points, y up from the
+/// bottom of the main screen, turned to y down) and `+[NSEvent pressedMouseButtons]` bit 0;
+/// elsewhere `None`, and the corner measures its drag in the window's own coordinates, as
+/// before.
+#[cfg(target_os = "macos")]
+pub fn screen_pointer() -> Option<ScreenPointer> {
+    use objc2::encode::{Encode, Encoding};
+    use objc2::{class, msg_send};
+    /// `NSPoint` (`CGPoint`; `CGFloat` is `f64` on 64-bit macOS).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+    // SAFETY: the layout and encoding of `CGPoint`.
+    unsafe impl Encode for Point {
+        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+    }
+    // SAFETY: two class methods of `NSEvent` without arguments, callable from any thread.
+    let (p, buttons) = unsafe {
+        let p: Point = msg_send![class!(NSEvent), mouseLocation];
+        let buttons: usize = msg_send![class!(NSEvent), pressedMouseButtons];
+        (p, buttons)
+    };
+    Some(ScreenPointer {
+        pos: egui::pos2(p.x as f32, -p.y as f32),
+        primary_down: buttons & 1 != 0,
+    })
+}
+
+/// [`screen_pointer`] where the corner measures its drag in the window.
+#[cfg(not(target_os = "macos"))]
+pub fn screen_pointer() -> Option<ScreenPointer> {
+    None
 }
 
 /// When the editor window draws next: egui's repaint requests, turned into a wake-up at their
@@ -1157,6 +1215,8 @@ pub struct EditorEmbed {
     route: Option<HostRoute>,
     /// Where a pattern drag-out leaves its clip for the native drag (`None`: no drag-out).
     drag: Option<Pending>,
+    /// The pointer on the screen for the resize corner ([`screen_pointer`]).
+    screen: ScreenSource,
 }
 
 impl EditorEmbed {
@@ -1167,6 +1227,7 @@ impl EditorEmbed {
             pending: None,
             route: None,
             drag: None,
+            screen: screen_pointer,
         }
     }
 
@@ -1295,6 +1356,10 @@ impl Embed for EditorEmbed {
 
     fn request_size(&mut self, size: egui::Vec2) -> Option<bool> {
         self.route.as_ref()?.request(size.x, size.y)
+    }
+
+    fn screen_pointer(&self) -> Option<ScreenPointer> {
+        (self.screen)()
     }
 
     fn mode(&self) -> Option<PluginMode> {
