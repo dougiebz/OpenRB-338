@@ -82,6 +82,14 @@ pub trait Embed: Send {
         let _ = size;
         None
     }
+    /// The pointer on the screen, for the resize corner's drag (this fork's addition): where
+    /// the platform gives it (macOS), else `None` (the default), and the corner measures its
+    /// drag in the window's own coordinates. On macOS the view's coordinates move with the view
+    /// while the host resizes it, so a drag measured in them chases itself; the screen's do
+    /// not.
+    fn screen_pointer(&self) -> Option<ScreenPointer> {
+        None
+    }
     /// The plugin's pattern/note mode (task-217), which the panel's mode selector shows and sets;
     /// `None` when the plugin has no such setting.
     fn mode(&self) -> Option<PluginMode> {
@@ -119,6 +127,15 @@ pub trait Embed: Send {
     fn set_routing(&mut self, r: orb_engine::frame::OutputRouting) {
         let _ = r;
     }
+}
+
+/// The pointer on the screen ([`Embed::screen_pointer`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenPointer {
+    /// In points, y growing downward; the origin is the platform's.
+    pub pos: Pos2,
+    /// Whether the primary button is held now, whatever events the window saw.
+    pub primary_down: bool,
 }
 
 /// How far (points) a press on a pattern button must move to drag the pattern out
@@ -236,10 +253,6 @@ pub const MARGIN_X: f32 = 16.0;
 /// menu bar and the window's bottom edge.
 pub const MARGIN_Y: f32 = 0.0;
 
-/// The smallest scale the corner asks for: half the panel. This floor is separate from the
-/// host's minimum window (`layout::MIN_WINDOW_W/H`, 536 x 485, enforced by `adjust_logical`).
-pub const MIN_SCALE: f32 = 0.5;
-
 /// While the editor is open, the panel is drawn at least this often, so that the LEDs follow
 /// the host's MIDI and transport even when nothing else moves.
 pub const POLL: Duration = Duration::from_millis(50);
@@ -267,13 +280,27 @@ pub fn corner_rect(panel: Rect) -> Rect {
 }
 
 /// The size the corner asks for when a drag reaches `desired` (points): the panel as large as
-/// the larger of the two scales the drag gives, at least [`MIN_SCALE`], in whole points, with
-/// the margins and the menu bar ([`window_height`]): the panel's exact fit.
+/// the larger of the two scales the drag gives, in whole points, with the margins and the
+/// menu bar ([`window_height`]): the panel's exact fit, at least [`min_fit`].
 pub fn corner_size(desired: Vec2) -> Vec2 {
     let k = ((desired.x - 2.0 * MARGIN_X) / PANEL_W)
-        .max((desired.y - MENU_H - 2.0 * MARGIN_Y) / PANEL_H)
-        .max(MIN_SCALE);
-    let w = (PANEL_W * k).round() + 2.0 * MARGIN_X;
+        .max((desired.y - MENU_H - 2.0 * MARGIN_Y) / PANEL_H);
+    let w = ((PANEL_W * k).round() + 2.0 * MARGIN_X).max(min_fit().x);
+    Vec2::new(w, window_height(w))
+}
+
+/// The smallest exact fit the corner asks for: the narrowest width whose [`window_height`] is
+/// at least the host's minimum window (`layout::MIN_WINDOW_W` x `MIN_WINDOW_H`, 536 x 485,
+/// which `adjust_logical` raises a host's size to), so a corner drag never leaves a band:
+/// 598 x 485 (this fork's addition; it was half the panel, 344 x 277, below the minimum).
+pub fn min_fit() -> Vec2 {
+    use crate::layout::{MIN_WINDOW_H, MIN_WINDOW_W};
+    let k = ((MIN_WINDOW_H - MENU_H - 2.0 * MARGIN_Y) / PANEL_H).max(0.0);
+    let mut w = ((PANEL_W * k).floor() + 2.0 * MARGIN_X).max(MIN_WINDOW_W);
+    // the height is rounded: the first whole width that reaches the minimum
+    while window_height(w) < MIN_WINDOW_H {
+        w += 1.0;
+    }
     Vec2::new(w, window_height(w))
 }
 
@@ -354,6 +381,14 @@ impl Lights {
     }
 }
 
+/// The start of a corner drag: the window's size and, where the plugin gives it, the pointer
+/// on the screen ([`Embed::screen_pointer`]).
+#[derive(Clone, Copy, Debug)]
+struct Grab {
+    size: Vec2,
+    screen: Option<Pos2>,
+}
+
 /// The plugin's editor state of the [`App`].
 pub(crate) struct Plugin {
     pub(crate) embed: Box<dyn Embed>,
@@ -364,8 +399,8 @@ pub(crate) struct Plugin {
     /// The MIDI count last seen and the time until which the LED is lit.
     midi_seen: Option<u64>,
     midi_until: f64,
-    /// The window size when a corner drag started.
-    drag_from: Option<Vec2>,
+    /// Where a corner drag started ([`Grab`]).
+    grab: Option<Grab>,
     /// Whether the last frame lit the Sync and the MIDI LED.
     leds: (bool, bool),
     /// The host position's bar the last frame showed.
@@ -390,7 +425,7 @@ impl App {
             revision: None,
             midi_seen: None,
             midi_until: f64::NEG_INFINITY,
-            drag_from: None,
+            grab: None,
             leds: (false, false),
             position: None,
             asked: None,
@@ -682,6 +717,14 @@ impl App {
     /// The resize grip on the panel's bottom right corner ([`corner_rect`], [`MARGIN_X`] in from
     /// the window's right edge and so clear of the host's own grip, task-234): always drawn, the
     /// cursor shows it; a drag asks the host for the panel's exact fit ([`corner_size`]).
+    ///
+    /// This fork's additions (the Audio Unit, whose host gives no resizable frame, so the
+    /// corner is its one way to resize): the drag is the pointer's movement since the press,
+    /// added to the window's size at the press, measured on the screen where the plugin gives
+    /// the pointer there ([`Embed::screen_pointer`], macOS), else in the window; a press that
+    /// does not move asks for nothing (a letterboxed window is not snapped to the fit by a
+    /// click); and on macOS a drag ends when the button is up, also when the window missed the
+    /// release (egui-baseview drops a release that comes after the pointer left the view).
     fn resize_corner(&mut self, ui: &mut Ui, view: &View) {
         let win = ui.ctx().content_rect();
         let r = corner_rect(view.rect(0.0, 0.0, PANEL_W, PANEL_H));
@@ -694,10 +737,30 @@ impl App {
         let Some(p) = &mut self.plugin else {
             return;
         };
+        let screen = if resp.dragged() {
+            p.embed.screen_pointer()
+        } else {
+            None
+        };
+        if screen.is_some_and(|s| !s.primary_down) {
+            ui.ctx().stop_dragging();
+            p.grab = None;
+            p.asked = None;
+            return;
+        }
         if resp.dragged() {
-            let from = *p.drag_from.get_or_insert(win.size());
-            if let Some(d) = resp.total_drag_delta() {
-                let want = corner_size(from + d);
+            let g = *p.grab.get_or_insert(Grab {
+                size: win.size(),
+                screen: screen.map(|s| s.pos),
+            });
+            let delta = match (g.screen, screen) {
+                (Some(from), Some(now)) => Some(now.pos - from),
+                (Some(_), None) => None,
+                (None, _) => resp.total_drag_delta(),
+            };
+            // nothing asked until the pointer has moved
+            if let Some(d) = delta.filter(|d| *d != Vec2::ZERO || p.asked.is_some()) {
+                let want = corner_size(g.size + d);
                 if (want - win.size()).length() >= 1.0 && p.asked != Some(want) {
                     p.asked = Some(want);
                     // the plugin asks the host, which then sizes the window; without a way
@@ -709,7 +772,7 @@ impl App {
                 }
             }
         } else {
-            p.drag_from = None;
+            p.grab = None;
             p.asked = None;
         }
     }
@@ -726,8 +789,13 @@ pub const GRIP_ACTIVE: Color32 = Color32::from_rgba_premultiplied(230, 230, 230,
 /// when egui's changes (`CursorManager::set_cursor`), and a host that sets its own cursor on
 /// mouse moves (Reaper on macOS, the user's check of 2026-11-16) puts its arrow back while
 /// egui's stays the same.
+///
+/// Each light stroke has a dark one beside it, above and to its left, so the grip reads as
+/// grooves on light and dark art alike (this fork's addition: on the photo skin's lit wood
+/// the light strokes alone were hard to see).
 pub(crate) fn paint_grip(ui: &Ui, r: Rect, active: bool) {
     let stroke = egui::Stroke::new(1.0, if active { GRIP_ACTIVE } else { GRIP });
+    let shadow = egui::Stroke::new(1.0, GRIP_SHADOW);
     let p = ui.painter();
     // 2 points in from the wood's right side; at the bottom, down to the wood's foot (the
     // window's bottom edge at the exact fit; half the stroke in, so it is not clipped; the
@@ -736,9 +804,15 @@ pub(crate) fn paint_grip(ui: &Ui, r: Rect, active: bool) {
     for k in [3.0, 6.5, 10.0] {
         let a = egui::pos2(r.max.x - 2.0, bottom - k);
         let b = egui::pos2(r.max.x - 2.0 - k, bottom);
+        // one point up and to the left, across the stroke: 1 / sqrt(2) on each axis
+        let off = Vec2::splat(-std::f32::consts::FRAC_1_SQRT_2);
+        p.line_segment([a + off, b + off], shadow);
         p.line_segment([a, b], stroke);
     }
 }
+
+/// The dark stroke beside each of the grip's light strokes ([`paint_grip`]).
+pub const GRIP_SHADOW: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 140);
 
 /// The point `p` is on the resize corner of the panel `panel` (tests).
 pub fn on_corner(panel: Rect, p: Pos2) -> bool {
@@ -768,11 +842,16 @@ mod tests {
             corner_size(Vec2::new(700.0, 1020.0 + m)),
             Vec2::new(1248.0 + g, 1020.0 + m)
         );
-        // never below half the panel
-        assert_eq!(
-            corner_size(Vec2::new(10.0, 10.0)),
-            Vec2::new(312.0 + g, 255.0 + m)
-        );
+        // never below the host's minimum window (536 x 485), and still an exact fit: the
+        // narrowest one that reaches it
+        let min = min_fit();
+        assert_eq!(min, Vec2::new(598.0, 485.0));
+        assert_eq!(corner_size(Vec2::new(10.0, 10.0)), min);
+        assert_eq!(corner_size(Vec2::new(-500.0, 300.0)), min);
+        use crate::layout::{MIN_WINDOW_H, MIN_WINDOW_W};
+        assert!(min.x >= MIN_WINDOW_W && min.y >= MIN_WINDOW_H);
+        assert!(window_height(min.x - 1.0) < MIN_WINDOW_H, "the narrowest");
+        assert_eq!(min.y, window_height(min.x));
         // an odd width: the panel's height rounded, the bar added
         assert_eq!(
             window_height(700.0),
@@ -781,7 +860,7 @@ mod tests {
         // docs/plugin.md section 10: round(1216 x 510 / 624) + 22
         assert_eq!(window_height(1248.0), 1016.0);
         // the exact fit: the panel fills the area within the margins, no band
-        for w in [344.0, 656.0, 701.0, 1280.0] {
+        for w in [344.0, 598.0, 656.0, 701.0, 1280.0] {
             let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, window_height(w)));
             let area = panel_area(win);
             let v = View::fit(area, 1.0);

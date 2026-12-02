@@ -20,14 +20,14 @@ use orb_plugin::core::{Core, HostEvent, HostTransport};
 use orb_plugin::drag::Pending;
 use orb_plugin::editor::{
     self, DEFAULT_SIZE, HostRoute, OrbEditor, adjust_logical, editor_app, editor_app_routed,
-    editor_app_with,
+    editor_app_screen, editor_app_with,
 };
 use orb_plugin::instance::{self, Kit, Mode, OrbParams};
 use orb_ui::app::App;
 use orb_ui::embed::{
     CORNER, DRAG_OUT, Embed, MARGIN_X, MARGIN_Y, MENU_H, MODE_DRAG_STEP, PLUGIN_HIDDEN,
-    PLUGIN_MODE_KNOB, PLUGIN_MODE_LED_X, PLUGIN_MODE_ROWS, PluginFormat, PluginMode, corner_rect,
-    on_corner, window_height,
+    PLUGIN_MODE_KNOB, PLUGIN_MODE_LED_X, PLUGIN_MODE_ROWS, PluginFormat, PluginMode, ScreenPointer,
+    corner_rect, corner_size, min_fit, on_corner, panel_area, window_height,
 };
 use orb_ui::layout::{self, PANEL_H, PANEL_W};
 use orb_ui::menu::Cmd;
@@ -1604,6 +1604,209 @@ fn the_host_is_not_asked_for_sizes_before_the_parent_or_its_own() {
     assert_eq!(route.request(700.0, 594.0), Some(true));
     assert_eq!(route.flush(), Some(false), "the corner's request, refused");
     assert_eq!(asked.get(), 1, "asked once; the nested request was not");
+}
+
+thread_local! {
+    /// The pointer on the screen the tests' editors read ([`test_screen`]).
+    static SCREEN: std::cell::Cell<Option<ScreenPointer>> = const { std::cell::Cell::new(None) };
+}
+
+/// The tests' [`editor::ScreenSource`]: what the test put in [`SCREEN`].
+fn test_screen() -> Option<ScreenPointer> {
+    SCREEN.with(|s| s.get())
+}
+
+/// Puts the pointer on the test's screen at `pos`, the primary button held or not.
+fn screen_at(pos: Pos2, primary_down: bool) {
+    SCREEN.with(|s| s.set(Some(ScreenPointer { pos, primary_down })));
+}
+
+/// The corner's rectangle in a window of `size` points (the panel letterboxed).
+fn corner_in(size: Vec2) -> Rect {
+    let win = Rect::from_min_size(Pos2::ZERO, size);
+    let view = orb_ui::app::View::fit(panel_area(win), 1.0);
+    corner_rect(view.rect(0.0, 0.0, PANEL_W, PANEL_H))
+}
+
+/// This fork's addition: a press on the corner that does not move asks for nothing, also in a
+/// letterboxed window (whose exact fit is another size) and with the pointer on the screen.
+#[test]
+fn a_click_on_the_corner_resizes_nothing() {
+    for screen in [false, true] {
+        let mut h = Harness::new(OrbParams::new());
+        if screen {
+            h.app = editor_app_screen(
+                h.params.clone(),
+                GuiContext::new(h.host.clone()),
+                settings(),
+                None,
+                None,
+                test_screen,
+            );
+            screen_at(Pos2::new(900.0, 400.0), true);
+        }
+        for size in [Vec2::new(1100.0, 532.0), Vec2::new(656.0, 800.0)] {
+            h.size = size;
+            h.frame(vec![]);
+            let c = corner_in(size).center();
+            h.move_to(c);
+            h.button(true);
+            assert_eq!(h.cursor, egui::CursorIcon::ResizeNwSe, "on the corner");
+            h.frame(vec![]);
+            h.frame(vec![]);
+            assert_eq!(inner_size(&h), None, "{size:?}: a press asks for nothing");
+            h.button(false);
+            assert_eq!(inner_size(&h), None, "{size:?}: a click asks for nothing");
+        }
+    }
+    SCREEN.with(|s| s.set(None));
+}
+
+/// This fork's addition: the corner never asks for less than the host's minimum window
+/// (536 x 485), and what it asks for there is still the panel's exact fit (598 x 485).
+#[test]
+fn the_corner_keeps_the_minimum_window() {
+    let mut h = Harness::new(OrbParams::new());
+    let corner = at(PANEL_W - CORNER / 2.0, PANEL_H - CORNER / 2.0);
+    h.move_to(corner);
+    h.button(true);
+    h.move_to(Pos2::new(5.0, 5.0));
+    let size = inner_size(&h).expect("a resize request");
+    assert_eq!(size, min_fit());
+    assert_eq!(size, Vec2::new(598.0, 485.0));
+    assert!(size.x >= layout::MIN_WINDOW_W && size.y >= layout::MIN_WINDOW_H);
+    assert_eq!(
+        adjust_logical((598.0, 485.0)),
+        (598.0, 485.0),
+        "the host keeps it"
+    );
+    h.button(false);
+}
+
+/// This fork's addition (the Audio Unit in Logic, after the old line's `4b30fd4`): with the
+/// pointer on the screen, the drag is the screen pointer's movement since the press added to
+/// the window's size at the press, whatever the window's own coordinates do while the host
+/// resizes the view. The sizes go to the host through its callbacks after each frame, keep
+/// the panel's proportions (the menu bar and the margins added once) and follow the pointer,
+/// growing and then shrinking.
+#[test]
+fn the_corner_drag_follows_the_pointer_on_the_screen() {
+    let mut h = Harness::new(OrbParams::new());
+    let sizes = Rc::new(RefCell::new(Vec::new()));
+    let window: Rc<RefCell<Option<Harness>>> = Rc::new(RefCell::new(None));
+    let set_size_ok = Rc::new(RefCell::new(Vec::new()));
+    let host = Asked {
+        sizes: sizes.clone(),
+        window: window.clone(),
+        set_size_ok: set_size_ok.clone(),
+    };
+    let (route, _proxy) =
+        HostRoute::register_with(Box::new(host), Arc::new(Mutex::new(1.0)), post_nothing);
+    h.app = editor_app_screen(
+        h.params.clone(),
+        GuiContext::new(h.host.clone()),
+        settings(),
+        Some(route.clone()),
+        None,
+        test_screen,
+    );
+    *window.borrow_mut() = Some(h);
+    let frame = |f: &dyn Fn(&mut Harness)| {
+        let mut state = window.borrow_mut();
+        f(state.as_mut().unwrap());
+    };
+    frame(&|h| h.frame(vec![]));
+    let start = Vec2::new(DEFAULT_SIZE.0 as f32, DEFAULT_SIZE.1 as f32);
+    let corner = at(PANEL_W - CORNER / 2.0, PANEL_H - CORNER / 2.0);
+    // the screen's point of the press: anywhere, in the screen's own coordinates
+    let s0 = Pos2::new(1500.0, -300.0);
+    screen_at(s0, true);
+    frame(&|h| h.move_to(corner));
+    frame(&|h| h.button(true));
+    let mut moved = Vec2::ZERO;
+    let mut want = Vec::new();
+    for i in 0..60 {
+        moved += if i < 30 {
+            Vec2::new(9.0, 2.0)
+        } else {
+            Vec2::new(-5.0, -3.0)
+        };
+        screen_at(s0 + moved, true);
+        // the window's own coordinates jump about as the view moves under the pointer
+        let jitter = Vec2::new(((i * 37) % 23) as f32 - 11.0, ((i * 53) % 31) as f32 - 15.0);
+        frame(&|h| h.move_to(corner + jitter));
+        route.flush();
+        let w = corner_size(start + moved);
+        if want.last() != Some(&w) {
+            want.push(w);
+        }
+    }
+    screen_at(s0 + moved, false);
+    frame(&|h| h.button(false));
+    let asked: Vec<Vec2> = sizes
+        .borrow()
+        .iter()
+        .map(|&(w, h)| Vec2::new(w as f32, h as f32))
+        .collect();
+    assert_eq!(asked, want, "the sizes of the screen pointer's drag");
+    assert!(asked.len() > 40, "{asked:?}");
+    assert!(set_size_ok.borrow().iter().all(|&ok| ok));
+    for s in &asked {
+        // proportional: the panel's height at the width less the margins, plus the bar
+        let panel_w = s.x - 2.0 * MARGIN_X;
+        assert_eq!(s.y, (panel_w * PANEL_H / PANEL_W).round() + MENU_H, "{s:?}");
+        assert_eq!(
+            adjust_logical((s.x as f64, s.y as f64)),
+            (s.x as f64, s.y as f64)
+        );
+    }
+    let grown = asked.iter().map(|s| s.x).fold(0.0, f32::max);
+    assert_eq!(
+        grown,
+        corner_size(start + Vec2::new(270.0, 60.0)).x,
+        "grown by the pointer"
+    );
+    assert_eq!(
+        *asked.last().unwrap(),
+        corner_size(start + moved),
+        "the last size is the pointer's"
+    );
+    SCREEN.with(|s| s.set(None));
+}
+
+/// This fork's addition: on macOS egui-baseview drops a release that comes after the pointer
+/// left the view; the screen's button state ends the corner's drag, and moves after it ask
+/// for nothing.
+#[test]
+fn a_release_the_window_missed_ends_the_corner_drag() {
+    let mut h = Harness::new(OrbParams::new());
+    h.app = editor_app_screen(
+        h.params.clone(),
+        GuiContext::new(h.host.clone()),
+        settings(),
+        None,
+        None,
+        test_screen,
+    );
+    h.frame(vec![]);
+    let corner = at(PANEL_W - CORNER / 2.0, PANEL_H - CORNER / 2.0);
+    let s0 = Pos2::new(200.0, -700.0);
+    screen_at(s0, true);
+    h.move_to(corner);
+    h.button(true);
+    screen_at(s0 + Vec2::new(120.0, 0.0), true);
+    h.frame(vec![]);
+    assert!(inner_size(&h).is_some(), "the drag resizes");
+    // the button is up on the screen; the window saw no release
+    screen_at(s0 + Vec2::new(240.0, 0.0), false);
+    h.frame(vec![]);
+    assert_eq!(inner_size(&h), None, "the drag is over");
+    for k in 1..=5 {
+        screen_at(s0 + Vec2::new(240.0 + 20.0 * k as f32, 0.0), false);
+        h.move_to(corner + Vec2::new(10.0 * k as f32, 0.0));
+        assert_eq!(inner_size(&h), None, "a move after it asks for nothing");
+    }
+    SCREEN.with(|s| s.set(None));
 }
 
 /// A harness whose editor has the pattern drag-out, and where it leaves its clip.
