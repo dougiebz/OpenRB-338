@@ -177,6 +177,8 @@ pub enum Cmd {
     GeneratePattern,
     /// Generate > Generate All Four Rows ([`App::generate_rows`]; this fork's addition).
     GenerateRows,
+    /// Edit > Full-Size Pattern Editor ([`App::open_big_editor`]; this fork's addition).
+    BigEditor,
     /// Edit > Initialize Loop from Pattern Mode, the original's command 306 (song mode only;
     /// [`App::init_from_pattern`], task-306).
     InitLoop,
@@ -1466,6 +1468,7 @@ impl App {
             Cmd::GenStyle(i) => self.gen_style = i,
             Cmd::GeneratePattern => self.generate_pattern(),
             Cmd::GenerateRows => self.generate_rows(),
+            Cmd::BigEditor => self.open_big_editor(),
             Cmd::InitLoop => self.init_from_pattern(false),
             Cmd::InitSong => {
                 if self.can_init() {
@@ -2514,6 +2517,13 @@ impl App {
                     *cmd = Some(Cmd::DrumEditor(m));
                 }
             }
+            // this fork's addition: one large editor for every row
+            let text = crate::big_editor::MENU_ITEM;
+            let r = item_if(ui, song, text, None);
+            self.edit_items.push((text, r.rect, song));
+            if r.clicked() {
+                *cmd = Some(Cmd::BigEditor);
+            }
         });
         // this fork's addition: patterns in the style of what ReBirth users made
         ui.menu_button("Generate", |ui| {
@@ -2781,7 +2791,7 @@ fn item(ui: &mut Ui, text: &str, shortcut: Option<&egui::KeyboardShortcut>) -> b
 
 /// [`item`], enabled or not; its response.
 /// A new pattern of `style` for row `r` (0, 1 the 303s, 2 the 808, 3 the 909).
-fn gen_row(
+pub(crate) fn gen_row(
     style: &crate::stylegen::Style,
     r: usize,
     shuffle: bool,

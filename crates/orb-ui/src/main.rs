@@ -9,7 +9,7 @@
 //! "OpenRB-338 developer options"):
 //!
 //! ```text
-//! --demo  --size WxH  --ppp S  --browse open|save|export|mod  --about  --info  --audio
+//! --demo  --size WxH  --ppp S  --browse open|save|export|mod  --about  --info  --editor  --audio
 //! --screenshot OUT.png  --play
 //! ```
 //!
@@ -67,6 +67,8 @@ struct Args {
     demo: bool,
     about: bool,
     info: bool,
+    /// `--editor`: start with this fork's full-size pattern editor open.
+    editor: bool,
     /// `--audio`: start with the Audio Output window open (task-191).
     audio: bool,
     /// `--play`: press Play once the song is open (CPU measurements, task-153).
@@ -106,6 +108,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Exit> {
         demo: false,
         about: false,
         info: false,
+        editor: false,
         audio: false,
         play: false,
         size: [PANEL_W, PANEL_H],
@@ -123,6 +126,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Exit> {
             "--demo" => r.demo = true,
             "--about" => r.about = true,
             "--info" => r.info = true,
+            "--editor" => r.editor = true,
             "--audio" => r.audio = true,
             "--play" => r.play = true,
             "--debug-panic" => r.debug_panic = Some(DebugPanic::Start),
@@ -220,6 +224,7 @@ fn main() -> eframe::Result {
         demo,
         about,
         info,
+        editor,
         audio,
         play,
         size,
@@ -354,6 +359,9 @@ fn main() -> eframe::Result {
             }
             if info {
                 app.show_info();
+            }
+            if editor {
+                app.open_big_editor();
             }
             if audio {
                 app.show_audio();
