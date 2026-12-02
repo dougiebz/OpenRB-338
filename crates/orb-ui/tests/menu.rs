@@ -1023,7 +1023,7 @@ fn select(h: &mut Harness, r: usize, p: u8) {
 /// Clicks along the menu bar from its left end and returns the first x at which a menu with
 /// `item` opens; the shapes of that frame.
 fn open_menu_with(h: &mut Harness, item: &str) -> (f32, String) {
-    for x in (6..300).step_by(4) {
+    for x in (6..420).step_by(4) {
         egui::Popup::close_all(&h.ctx);
         h.click(Pos2::new(x as f32, MENU_H / 2.0));
         let shapes = h.frame_shapes(vec![]);
@@ -1639,7 +1639,7 @@ fn refresh_list_reads_the_mods_folder_again() {
     // mod, and open it again
     std::fs::copy(&msm2, folder.join("MSM2.rbm")).unwrap();
     let mut mods_at = None;
-    for x in (10..200).step_by(6) {
+    for x in (10..420).step_by(6) {
         let p = Pos2::new(x as f32, MENU_H / 2.0);
         h.frame(vec![Event::PointerMoved(p)]);
         let down = |pressed| Event::PointerButton {
@@ -2690,7 +2690,7 @@ fn the_mod_info_window_shows_a_mod_files_facts() {
 #[test]
 fn the_mods_menu_has_an_info_item() {
     let mut h = Harness::with_menu();
-    for x in (10..200).step_by(6) {
+    for x in (10..420).step_by(6) {
         let p = Pos2::new(x as f32, MENU_H / 2.0);
         h.frame(vec![Event::PointerMoved(p)]);
         let down = |pressed| Event::PointerButton {

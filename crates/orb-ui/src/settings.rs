@@ -270,6 +270,10 @@ pub struct Settings {
     /// Section; `crate::section_leds`): on by default, and when a file lacks the key. Stored as
     /// the bool `section_midi_leds`; the standalone app and the plugin share it.
     pub section_midi_leds: bool,
+    /// This fork's remote control (`crate::remote`): on (off by default and when absent) and
+    /// its token. Stored as the bool `remote_on` and the string `remote_token`.
+    pub remote_on: bool,
+    pub remote_token: String,
     /// Where this was read from and is written to (`None`: never persisted, as in tests).
     pub file: Option<PathBuf>,
     /// Whether `file` is the portable `OpenRB-338.toml` next to the program (task-289): a
@@ -320,6 +324,8 @@ pub struct Values {
     pattern_editor_909_pos: Option<[i32; 2]>,
     audio: AudioChoice,
     section_midi_leds: bool,
+    remote_on: bool,
+    remote_token: String,
 }
 
 /// Equal when the public fields are (the save bookkeeping is not compared).
@@ -349,6 +355,8 @@ impl Default for Settings {
             pattern_editor_909_pos: None,
             audio: AudioChoice::default(),
             section_midi_leds: true,
+            remote_on: false,
+            remote_token: String::new(),
             file: None,
             portable: false,
             warned: false,
@@ -452,6 +460,9 @@ struct Stored<'a> {
     audio_sample_rate: Option<u32>,
     audio_buffer_size: u32,
     section_midi_leds: bool,
+    remote_on: bool,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    remote_token: &'a str,
     // a table, so last
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     preferred_mods: BTreeMap<&'a str, &'a str>,
@@ -589,6 +600,12 @@ impl Settings {
         if let Some(b) = table.get("section_midi_leds").and_then(|v| v.as_bool()) {
             s.section_midi_leds = b;
         }
+        if let Some(b) = table.get("remote_on").and_then(|v| v.as_bool()) {
+            s.remote_on = b;
+        }
+        if let Some(t) = table.get("remote_token").and_then(|v| v.as_str()) {
+            s.remote_token = t.to_string();
+        }
         s.songs_dir = table.get("songs_dir").and_then(path_of);
         s.mods_dir = table.get("mods_dir").and_then(path_of);
         s.last_song_dir = table.get("last_song_dir").and_then(path_of);
@@ -677,6 +694,8 @@ impl Settings {
             pattern_editor_909_pos: self.pattern_editor_909_pos,
             audio: self.audio.clone(),
             section_midi_leds: self.section_midi_leds,
+            remote_on: self.remote_on,
+            remote_token: self.remote_token.clone(),
         }
     }
 
@@ -735,6 +754,12 @@ impl Settings {
         }
         if set("section_midi_leds") || v.section_midi_leds != b.section_midi_leds {
             m.section_midi_leds = v.section_midi_leds;
+        }
+        if set("remote_on") || v.remote_on != b.remote_on {
+            m.remote_on = v.remote_on;
+        }
+        if set("remote_token") || v.remote_token != b.remote_token {
+            m.remote_token = v.remote_token.clone();
         }
         if self.noted.is_empty() && v.recent != b.recent {
             // The list was assigned as a whole.
@@ -802,6 +827,18 @@ impl Settings {
     pub fn set_startup_sound(&mut self, on: bool) {
         self.startup_sound = on;
         self.dirty.insert("startup_sound".into());
+    }
+
+    /// Sets `remote_on` (this fork's remote control); the next save writes it.
+    pub fn set_remote_on(&mut self, on: bool) {
+        self.remote_on = on;
+        self.dirty.insert("remote_on".into());
+    }
+
+    /// Sets `remote_token`; the next save writes it.
+    pub fn set_remote_token(&mut self, t: String) {
+        self.remote_token = t;
+        self.dirty.insert("remote_token".into());
     }
 
     /// Sets `section_midi_leds` (this fork's per-section MIDI LEDs); the next save writes it
@@ -940,6 +977,8 @@ impl Settings {
             audio_sample_rate: m.audio.rate,
             audio_buffer_size: m.audio.buffer,
             section_midi_leds: m.section_midi_leds,
+            remote_on: m.remote_on,
+            remote_token: &m.remote_token,
             preferred_mods: m
                 .preferred_mods
                 .iter()
@@ -968,6 +1007,8 @@ impl Settings {
         self.pattern_editor_909_pos = m.pattern_editor_909_pos;
         self.audio = m.audio.clone();
         self.section_midi_leds = m.section_midi_leds;
+        self.remote_on = m.remote_on;
+        self.remote_token = m.remote_token.clone();
         *self.base = m;
         self.noted.clear();
         self.dirty.clear();

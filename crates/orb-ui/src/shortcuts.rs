@@ -35,6 +35,16 @@ pub const DUPLICATE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND
 /// Edit > Randomize 303 Pattern (this fork's addition): B for bass line. Not Cmd/Ctrl+R, which
 /// reloads the web page.
 pub const RANDOMIZE_303: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
+/// This fork's solo keys, Ctrl/Cmd+1..4: channel 1..4 alone; again, every channel on.
+pub const SOLO: [KeyboardShortcut; 4] = [
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1),
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Num2),
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Num3),
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Num4),
+];
+/// Grooves > Save Groove (this fork's addition): the four rows and the sound in one keystroke.
+pub const SAVE_GROOVE: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
 /// Generate > Generate All Four Rows (this fork's addition): Cmd+R on the Mac, Ctrl+R on
 /// Windows (Doug's choice). The web page's browser takes it for a reload first.
 pub const GENERATE_ROWS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);

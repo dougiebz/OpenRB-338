@@ -219,7 +219,7 @@ impl Harness {
     /// Clicks along the menu bar from its left end until a menu with `item` is open (the
     /// titles' places follow their texts); the x clicked.
     fn open_menu_with(&mut self, item: &str) -> f32 {
-        for x in (6..300).step_by(4) {
+        for x in (6..420).step_by(4) {
             egui::Popup::close_all(&self.ctx);
             self.click(Pos2::new(x as f32, MENU_H / 2.0));
             self.frame(vec![]);

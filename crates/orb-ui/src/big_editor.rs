@@ -382,6 +382,13 @@ impl App {
             {
                 acts.push(BigAct::Generate);
             }
+            if ui
+                .button("Save Groove")
+                .on_hover_text("Keep all four rows' patterns and the whole sound (Grooves menu).")
+                .clicked()
+            {
+                self.save_groove();
+            }
             // the generator's history: back, the place, forward
             let h = &self.gen_history[r];
             let (back, fwd) = (h.can_back(), h.can_forward());

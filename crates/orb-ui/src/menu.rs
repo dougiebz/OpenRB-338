@@ -179,6 +179,14 @@ pub enum Cmd {
     GenerateRows,
     /// The menu bar's ReBorn icon ([`App::toggle_reborn`]; this fork's addition).
     ToggleReborn,
+    /// Options > Remote Control on or off (this fork's, [`crate::remote`]).
+    ToggleRemote,
+    /// Options > Remote Control Info... (the address, the token, the `claude mcp add` line).
+    RemoteInfo,
+    /// Grooves > Save Groove, Ctrl/Cmd+Shift+S ([`App::save_groove`]; this fork's addition).
+    SaveGroove,
+    /// Grooves > a groove ([`App::load_groove`]).
+    LoadGroove(std::path::PathBuf),
     /// Generate > Previous / Next Generated ([`App::gen_step_target`]; this fork's addition).
     GenStep(bool),
     /// Edit > Full-Size Pattern Editor ([`App::open_big_editor`]; this fork's addition).
@@ -1433,6 +1441,17 @@ impl App {
             Cmd::ModInfo => self.show_mod_info(),
             Cmd::SetTheme(t) => self.set_theme(t),
             Cmd::ToggleReborn => self.toggle_reborn(),
+            Cmd::ToggleRemote => {
+                let on = !self.settings.remote_on;
+                self.settings.set_remote_on(on);
+                self.remote_failed = false;
+                if let Err(e) = self.settings.save() {
+                    self.fail(e);
+                }
+            }
+            Cmd::RemoteInfo => self.remote_window = true,
+            Cmd::SaveGroove => self.save_groove(),
+            Cmd::LoadGroove(p) => self.load_groove(&p),
             Cmd::GenStep(forward) => self.gen_step_target(forward),
             Cmd::ToggleVintage => {
                 let on = !self.panel.vintage;
@@ -2643,6 +2662,32 @@ impl App {
                 }
             }
         });
+        // this fork's addition: what plays, the four rows and the sound, kept in one keystroke
+        ui.menu_button("Grooves", |ui| {
+            let song = self.link.is_some();
+            let r = item_if(
+                ui,
+                song,
+                "Save Groove (all four rows + sound)",
+                key(&shortcuts::SAVE_GROOVE),
+            );
+            if r.clicked() {
+                *cmd = Some(Cmd::SaveGroove);
+            }
+            let list = self
+                .groove_folder()
+                .map(|d| crate::groove::list(&d))
+                .unwrap_or_default();
+            ui.separator();
+            if list.is_empty() {
+                ui.add_enabled(false, egui::Button::new("No grooves saved yet"));
+            }
+            for (path, name) in list {
+                if item_if(ui, song, &name, None).clicked() {
+                    *cmd = Some(Cmd::LoadGroove(path));
+                }
+            }
+        });
         // the main window's look (task-267): Classic, Modern, Photo and this fork's ReBorn in the
         // standalone app; Modern (the maintainer's vector panel), Photo and ReBorn in a plugin's
         // editor (this fork's, `plugin_theme`)
@@ -2780,6 +2825,23 @@ impl App {
                 if r.clicked() {
                     *cmd = Some(Cmd::ToggleRadio);
                     ui.close();
+                }
+            }
+            // this fork's remote control (HTTP API and MCP), app and plugin
+            if !cfg!(target_arch = "wasm32") {
+                ui.separator();
+                let mut on = self.settings.remote_on;
+                let r = ui
+                    .checkbox(&mut on, "Remote Control (API / MCP)")
+                    .on_hover_text(
+                        "Let scripts and AI assistants on this computer drive OpenRB-338.",
+                    );
+                if r.clicked() {
+                    *cmd = Some(Cmd::ToggleRemote);
+                    ui.close();
+                }
+                if item(ui, "Remote Control Info...", None) {
+                    *cmd = Some(Cmd::RemoteInfo);
                 }
             }
             // the keyboard modes: none in a plugin's editor (task-201); the plugin's mode is the

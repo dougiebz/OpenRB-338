@@ -325,6 +325,11 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                 ),
                 menu_row(
                     is_mac,
+                    &shortcuts::SAVE_GROOVE,
+                    "Grooves > Save Groove (all four rows + sound)",
+                ),
+                menu_row(
+                    is_mac,
                     &shortcuts::KEYS_SYNTH,
                     "Options > Program Synth from Keyboard",
                 ),
@@ -371,6 +376,12 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                             .shift(Shift::Yes)
                         })
                         .collect(),
+                ),
+                row(
+                    "Ctrl/Cmd+1 .. Ctrl/Cmd+4",
+                    "Solo a mixer channel (the other three off); again, every channel on \
+                     (this fork's)",
+                    vec![],
                 ),
                 row(
                     "Shift+5 .. Shift+8",
@@ -826,13 +837,15 @@ mod tests {
             "N", "O", "S", "I", "Z", "X", "C", "V", "D", "B", "R", "F", "G", "Period",
         ];
         // Mods > Info (task-336) is the one shifted row here, after File > Info
-        let want = |cmd: &str, shifted: &str| -> Vec<String> {
+        // and this fork's Save Groove after Generate All Four Rows (R)
+        let want = |cmd: &str, shifted: &str, groove: &str| -> Vec<String> {
             let mut v: Vec<String> = keys.iter().map(|k| format!("{cmd}+{k}")).collect();
             v.insert(4, shifted.to_string());
+            v.insert(12, groove.to_string());
             v
         };
-        assert_eq!(text(true), want("Cmd", "Shift+Cmd+I"));
-        assert_eq!(text(false), want("Ctrl", "Ctrl+Shift+I"));
+        assert_eq!(text(true), want("Cmd", "Shift+Cmd+I", "Shift+Cmd+S"));
+        assert_eq!(text(false), want("Ctrl", "Ctrl+Shift+I", "Ctrl+Shift+S"));
     }
 
     /// The user's cuts of 2026-11-22 (task-284): the groups, rows and notes they removed stay

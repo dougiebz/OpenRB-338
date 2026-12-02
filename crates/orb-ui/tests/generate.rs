@@ -132,6 +132,31 @@ fn ctrl_or_cmd_r_generates_all_four_rows() {
     assert_eq!(h.app.undo_name(), Some("Generate All Four Rows"));
 }
 
+/// This fork's solo keys: Ctrl/Cmd+2 leaves the 303-2 alone; again, every channel is on.
+#[test]
+fn ctrl_or_cmd_digit_solos_a_channel() {
+    let mut h = Harness::new(3);
+    let key = |pressed| Event::Key {
+        key: egui::Key::Num2,
+        physical_key: Some(egui::Key::Num2),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    let on = |h: &Harness| -> Vec<bool> {
+        (1..=4)
+            .map(|c| h.app.panel.toggle_on(&format!("mixer{c}.mute")))
+            .collect()
+    };
+    assert_eq!(on(&h), vec![true; 4]);
+    h.frame(vec![key(true)]);
+    h.frame(vec![key(false)]);
+    assert_eq!(on(&h), vec![false, true, false, false], "303-2 alone");
+    h.frame(vec![key(true)]);
+    h.frame(vec![key(false)]);
+    assert_eq!(on(&h), vec![true; 4], "again: every channel on");
+}
+
 /// This fork's mixer keys: Shift+1 mutes and unmutes the 303-1's mixer channel, Shift+5 turns
 /// the Delay on and off (the keyboard's path, in the standalone app).
 #[test]
