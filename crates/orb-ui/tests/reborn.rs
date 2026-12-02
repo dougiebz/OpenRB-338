@@ -359,3 +359,26 @@ fn the_other_skins_are_unchanged() {
     assert_eq!(mixer(&*photo), 466.0);
     assert_eq!(mixer(&*orb_ui::skin::reborn::reborn()), 466.0 + GAP);
 }
+
+/// This fork's menu bar icon: it opens ReBorn from the look on screen and closes it back to
+/// that look (here Modern), saved as View's choice is.
+#[test]
+fn the_menu_bar_icon_opens_and_closes_reborn() {
+    let (_dir, file) = temp_settings(None);
+    let ctx = egui::Context::default();
+    egui_extras::install_image_loaders(&ctx);
+    let mut app = App::new(Panel::new(), None);
+    app.settings = Settings::load_from(&file);
+    app.command(Cmd::SetTheme(Theme::Modern));
+    app.command(Cmd::ToggleReborn);
+    assert_eq!(app.theme(), Theme::Reborn);
+    assert_eq!(Settings::load_from(&file).theme, Theme::Reborn);
+    app.command(Cmd::ToggleReborn);
+    assert_eq!(app.theme(), Theme::Modern, "back to the look it left");
+    // with nothing to go back to: Photo
+    let mut app = App::new(Panel::new(), None);
+    app.settings = Settings::load_from(&file);
+    app.command(Cmd::SetTheme(Theme::Reborn));
+    app.command(Cmd::ToggleReborn);
+    assert_eq!(app.theme(), Theme::Photo);
+}

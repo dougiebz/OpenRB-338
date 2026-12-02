@@ -177,6 +177,8 @@ pub enum Cmd {
     GeneratePattern,
     /// Generate > Generate All Four Rows ([`App::generate_rows`]; this fork's addition).
     GenerateRows,
+    /// The menu bar's ReBorn icon ([`App::toggle_reborn`]; this fork's addition).
+    ToggleReborn,
     /// Edit > Full-Size Pattern Editor ([`App::open_big_editor`]; this fork's addition).
     BigEditor,
     /// Edit > Initialize Loop from Pattern Mode, the original's command 306 (song mode only;
@@ -1432,6 +1434,7 @@ impl App {
             Cmd::RefreshMods => self.refresh_mods_reported(),
             Cmd::ModInfo => self.show_mod_info(),
             Cmd::SetTheme(t) => self.set_theme(t),
+            Cmd::ToggleReborn => self.toggle_reborn(),
             Cmd::ToggleVintage => {
                 let on = !self.panel.vintage;
                 self.panel.set_vintage(on);
@@ -2259,6 +2262,8 @@ impl App {
                         // at the bar's right end
                         let _menus_end = ui.cursor().left();
                         let _panic_w = self.panic_button(ui, &mut cmd);
+                        // this fork's: the ReBorn editors' open/close icon, left of Panic
+                        let _panic_w = _panic_w + self.reborn_toggle(ui, &mut cmd, _panic_w);
                         #[cfg(target_arch = "wasm32")]
                         self.radio_indicator(ui, &mut cmd, _menus_end, _panic_w);
                     });
@@ -2318,6 +2323,64 @@ impl App {
             *cmd = Some(Cmd::Panic);
         }
         w + 2.0 + ui.spacing().item_spacing.x
+    }
+
+    /// This fork's: the small icon left of the Panic button (`reserve` points from the bar's
+    /// right edge) that opens and closes the ReBorn editors ([`App::toggle_reborn`]), drawn as
+    /// a panel with a side column, the column filled while ReBorn is on (the shape of an editor's
+    /// sidebar toggle). Returns the width it takes.
+    fn reborn_toggle(&mut self, ui: &mut Ui, cmd: &mut Option<Cmd>, reserve: f32) -> f32 {
+        let row = ui.max_rect();
+        let on = self.theme() == crate::settings::Theme::Reborn;
+        let h = (row.height() - 4.0).max(14.0);
+        let w = h + 6.0;
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(row.right() - reserve - w / 2.0, row.center().y),
+            egui::vec2(w, h),
+        );
+        let r = ui.interact(
+            rect,
+            egui::Id::unique("orb reborn toggle"),
+            egui::Sense::click(),
+        );
+        let ink = if r.hovered() {
+            Color32::WHITE
+        } else {
+            ui.visuals().widgets.inactive.fg_stroke.color
+        };
+        if r.hovered() {
+            ui.painter()
+                .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        }
+        // the icon: a window outline with a column at its right, filled when the editors show
+        let icon = egui::Rect::from_center_size(rect.center(), egui::vec2(h - 2.0, h - 6.0));
+        let column = egui::Rect::from_min_max(
+            egui::pos2(icon.right() - icon.width() * 0.38, icon.top()),
+            icon.max,
+        );
+        if on {
+            ui.painter()
+                .rect_filled(column, 1.5, crate::palette::CONTROL_EDGE);
+        }
+        ui.painter().rect_stroke(
+            icon,
+            1.5,
+            egui::Stroke::new(1.3, ink),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().line_segment(
+            [column.left_top(), column.left_bottom()],
+            egui::Stroke::new(1.3, ink),
+        );
+        let tip = if on {
+            "Hide the ReBorn pattern editors"
+        } else {
+            "Show the ReBorn pattern editors"
+        };
+        if r.on_hover_text(tip).clicked() {
+            *cmd = Some(Cmd::ToggleReborn);
+        }
+        w + ui.spacing().item_spacing.x
     }
 
     /// While radio mode is on (the web page, task-338): at the right end of the menu bar,
