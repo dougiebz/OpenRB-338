@@ -539,6 +539,14 @@ impl Panel {
         });
     }
 
+    /// Sets the tempo (BPM * 1000) and sends it, as the tempo arrows do (this fork's
+    /// Generate menu).
+    pub fn set_tempo(&mut self, milli: i32) {
+        self.transport.tempo = milli.clamp(20_000, 500_000);
+        let t = self.transport.tempo;
+        self.set_event("transport.tempo", t);
+    }
+
     /// Turns the Vintage sound on or off and sends it (song msg 35 `{21, v}`).
     pub fn set_vintage(&mut self, on: bool) {
         if self.vintage != on {

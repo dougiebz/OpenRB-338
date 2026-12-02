@@ -47,6 +47,7 @@ pub mod session;
 pub mod settings;
 pub mod shortcuts;
 pub mod skin;
+pub mod stylegen;
 pub mod template;
 pub mod version;
 #[cfg(target_arch = "wasm32")]

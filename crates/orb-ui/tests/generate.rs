@@ -1,0 +1,94 @@
+//! The Generate menu (this fork's addition): Generate Pattern writes a new pattern of the chosen
+//! style into the target row through the path of Paste Pattern, and Generate All Four Rows writes
+//! every row's selected pattern and sets the tempo from the style.
+
+use std::sync::Arc;
+
+use eframe::egui::{self, Event, Pos2, RawInput, Rect, Vec2};
+use orb_engine::tables::Tables;
+use orb_ui::app::App;
+use orb_ui::layout::{PANEL_H, PANEL_W};
+use orb_ui::link::Link;
+use orb_ui::menu::Cmd;
+use orb_ui::model::Panel;
+use orb_ui::random303::Rng;
+use orb_ui::stylegen;
+
+struct Harness {
+    ctx: egui::Context,
+    app: App,
+    t: f64,
+}
+
+impl Harness {
+    fn new(seed: u64) -> Self {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let samples = rbm::standard::builtin_samples();
+        let (link, _audio) = Link::new(Arc::new(Tables::new()), Some(samples.clone()));
+        let mut app = App::with_link(Panel::new(), link, None);
+        app.samples = Some(samples);
+        app.rng = Rng::new(seed);
+        let mut h = Self { ctx, app, t: 0.0 };
+        h.frame(vec![]);
+        h
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.t += 0.016;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(PANEL_W, PANEL_H))),
+            time: Some(self.t),
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
+        out.textures_delta.clear();
+    }
+
+    fn pattern(&self, r: usize, p: u8) -> Vec<u8> {
+        self.app.link.as_ref().unwrap().pattern(r, p).to_vec()
+    }
+
+    fn style(&mut self, id: &str) {
+        let i = stylegen::styles().iter().position(|s| s.id == id).unwrap();
+        self.app.command(Cmd::GenStyle(i));
+    }
+}
+
+#[test]
+fn generate_pattern_fills_the_focused_row_and_undo_restores_it() {
+    let mut h = Harness::new(9);
+    h.style("house");
+    for r in 0..4 {
+        h.app
+            .panel
+            .press(&format!("pattern{}.pattern1", r + 1), 0.0);
+        h.frame(vec![]);
+        let before = h.pattern(r, 0);
+        h.app.command(Cmd::GeneratePattern);
+        h.frame(vec![]);
+        let after = h.pattern(r, 0);
+        assert_ne!(before, after, "row {r}");
+        assert!(h.app.doc.modified);
+        assert_eq!(h.app.undo_name(), Some("Generate Pattern"));
+        h.app.command(Cmd::Undo);
+        h.frame(vec![]);
+        assert_eq!(h.pattern(r, 0), before, "row {r} after Undo");
+    }
+}
+
+#[test]
+fn generate_all_four_rows_writes_every_row_and_sets_a_style_tempo() {
+    let mut h = Harness::new(4);
+    h.style("drum_and_bass");
+    let before: Vec<Vec<u8>> = (0..4).map(|r| h.pattern(r, 0)).collect();
+    h.app.command(Cmd::GenerateRows);
+    h.frame(vec![]);
+    for (r, b) in before.iter().enumerate() {
+        assert_ne!(&h.pattern(r, 0), b, "row {r}");
+    }
+    let bpm = h.app.panel.transport.tempo / 1000;
+    assert!((140..=200).contains(&bpm), "drum and bass tempo {bpm}");
+}
