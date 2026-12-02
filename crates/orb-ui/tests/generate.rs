@@ -164,3 +164,34 @@ fn shift_digits_mute_the_channels_and_switch_the_effects() {
         "Shift+5 flips the Delay"
     );
 }
+
+/// This fork's generator history: every Generate is kept per row; Previous and Next Generated
+/// write the kept patterns back, each one write with Undo.
+#[test]
+fn previous_and_next_generated_bring_back_earlier_results() {
+    let mut h = Harness::new(12);
+    h.app.panel.press("pattern1.pattern1", 0.0);
+    h.frame(vec![]);
+    let mut made = Vec::new();
+    for _ in 0..3 {
+        h.app.command(Cmd::GeneratePattern);
+        h.frame(vec![]);
+        made.push(h.pattern(0, 0));
+    }
+    assert_eq!(h.app.gen_history[0].position(), Some((3, 3)));
+    h.app.command(Cmd::GenStep(false));
+    h.frame(vec![]);
+    assert_eq!(h.pattern(0, 0), made[1]);
+    h.app.command(Cmd::GenStep(false));
+    h.frame(vec![]);
+    assert_eq!(h.pattern(0, 0), made[0], "the first result back");
+    assert_eq!(h.app.undo_name(), Some("Previous Generated"));
+    h.app.command(Cmd::GenStep(false));
+    h.frame(vec![]);
+    assert_eq!(h.pattern(0, 0), made[0], "nothing before the first");
+    h.app.command(Cmd::GenStep(true));
+    h.frame(vec![]);
+    assert_eq!(h.pattern(0, 0), made[1]);
+    // the other rows have their own histories
+    assert_eq!(h.app.gen_history[2].position(), None);
+}

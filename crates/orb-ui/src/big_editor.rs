@@ -114,6 +114,8 @@ pub enum BigAct {
     Release,
     /// A command of the right-click menu ([`crate::row_menu`]).
     Menu(crate::row_menu::RowCmd),
+    /// Back (false) or Forward (true) in the row's generator history.
+    GenStep(bool),
     /// Generate a pattern of the Generate menu's style into the row's pattern.
     Generate,
 }
@@ -242,7 +244,11 @@ impl App {
                 let style = &crate::stylegen::styles()[self.gen_style];
                 let shuffle = crate::stylegen::shuffle_flag(style, &mut self.rng);
                 let bytes = crate::menu::gen_row(style, r, shuffle, &mut self.rng);
-                self.write_pattern(r, p, &bytes, "Generate Pattern");
+                self.gen_write(r, p, bytes, "Generate Pattern");
+            }
+            BigAct::GenStep(forward) => {
+                let p = self.panel.rows[r].pattern;
+                self.gen_step(r, p, forward);
             }
             _ => {}
         }
@@ -375,6 +381,27 @@ impl App {
                 .clicked()
             {
                 acts.push(BigAct::Generate);
+            }
+            // the generator's history: back, the place, forward
+            let h = &self.gen_history[r];
+            let (back, fwd) = (h.can_back(), h.can_forward());
+            let place = h.position();
+            if ui
+                .add_enabled(back, egui::Button::new("<"))
+                .on_hover_text("The pattern generated before")
+                .clicked()
+            {
+                acts.push(BigAct::GenStep(false));
+            }
+            if let Some((n, of)) = place {
+                ui.label(format!("{n}/{of}"));
+            }
+            if ui
+                .add_enabled(fwd, egui::Button::new(">"))
+                .on_hover_text("The pattern generated after")
+                .clicked()
+            {
+                acts.push(BigAct::GenStep(true));
             }
         });
         ui.separator();
