@@ -821,3 +821,67 @@ fn the_snapshot_has_the_sync_led_and_midi_activity() {
     assert!(!snap(&p).host_sync, "note mode");
     assert!(!core2.following());
 }
+
+/// This fork's per-section MIDI LEDs: each section's count moves only for its own channel
+/// (1..4), for note-mode notes, pattern notes and controllers alike; channels 5..16 move none.
+#[test]
+fn the_snapshot_counts_midi_per_section() {
+    let p = with_song("full_mix");
+    let mut core = activate(&p, 44_100);
+    let tl = Timeline(vec![Seg {
+        at: 0,
+        playing: true,
+        tempo: Some(120.0),
+        beats: 0.0,
+    }]);
+    let snap = |p: &OrbParams| p.snapshot().unwrap();
+    run(&p, &mut core, &tl, 4096, 512, &[], &[], |_, _| {});
+    assert_eq!(snap(&p).section_midi_in, [0; 4]);
+    // a note on channel 3 (0-based 2): the 808's only
+    run(
+        &p,
+        &mut core,
+        &tl,
+        8192,
+        512,
+        &[note_on(4200, 2, 36)],
+        &[],
+        |_, _| {},
+    );
+    assert_eq!(snap(&p).section_midi_in, [0, 0, 1, 0]);
+    // channel 16: none of them (the global MIDI LED still counts it)
+    let before = snap(&p).midi_in;
+    run(
+        &p,
+        &mut core,
+        &tl,
+        12_288,
+        512,
+        &[note_on(8300, 15, 60)],
+        &[],
+        |_, _| {},
+    );
+    assert_eq!(snap(&p).section_midi_in, [0, 0, 1, 0]);
+    assert_eq!(snap(&p).midi_in, before + 1);
+    // a pattern note on channel 1, a controller on channel 2, a note on channel 4
+    let midi = [
+        note_on(12_400, 0, 3),
+        cc(12_500, 1, 7, 9),
+        note_on(12_600, 3, 2),
+    ];
+    run(&p, &mut core, &tl, 16_384, 512, &midi, &[], |_, _| {});
+    assert_eq!(snap(&p).section_midi_in, [1, 1, 1, 1]);
+    // note mode: a note on channel 2 counts there
+    p.set_mode(Mode::Note);
+    run(
+        &p,
+        &mut core,
+        &tl,
+        20_480,
+        512,
+        &[note_on(16_500, 1, 48)],
+        &[],
+        |_, _| {},
+    );
+    assert_eq!(snap(&p).section_midi_in, [1, 2, 1, 1]);
+}

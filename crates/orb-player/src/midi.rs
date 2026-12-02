@@ -95,6 +95,22 @@ pub enum Message {
     RealTime(u8),
 }
 
+impl Message {
+    /// The channel (0..=15) of a channel voice message; `None` for a system message.
+    pub fn channel(&self) -> Option<u8> {
+        match *self {
+            Message::NoteOff { channel, .. }
+            | Message::NoteOn { channel, .. }
+            | Message::PolyPressure { channel, .. }
+            | Message::ControlChange { channel, .. }
+            | Message::ProgramChange { channel, .. }
+            | Message::ChannelPressure { channel, .. }
+            | Message::PitchBend { channel, .. } => Some(channel),
+            Message::System { .. } | Message::RealTime(_) => None,
+        }
+    }
+}
+
 /// A MIDI byte-stream parser: running status, real-time bytes anywhere, system exclusive skipped,
 /// data bytes without a status dropped.
 #[derive(Clone, Debug, Default)]

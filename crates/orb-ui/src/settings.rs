@@ -13,6 +13,8 @@
 //! standalone app's only, tasks 274 and 290),
 //! `pattern_editor_808_pos` (the same of the 808 pattern editor, task-280),
 //! `pattern_editor_909_pos` (the same of the 909 pattern editor, task-281),
+//! `section_midi_leds` (a bool, true by default and when absent: this fork's per-section MIDI
+//! LEDs, Options > Show MIDI LEDs per Section, `section_leds.rs`; not upstream's),
 //! the keys of the audio output (`audio_driver`, `audio_device`, `audio_device_name`,
 //! `audio_sample_rate`, `audio_buffer_size`: [`AudioChoice`], Options > Audio Output, task-191)
 //! and the table
@@ -247,6 +249,10 @@ pub struct Settings {
     pub pattern_editor_909_pos: Option<[i32; 2]>,
     /// The audio output (Options > Audio Output, task-191).
     pub audio: AudioChoice,
+    /// This fork's per-section MIDI activity LEDs are shown (Options > Show MIDI LEDs per
+    /// Section; `crate::section_leds`): on by default, and when a file lacks the key. Stored as
+    /// the bool `section_midi_leds`; the standalone app and the plugin share it.
+    pub section_midi_leds: bool,
     /// Where this was read from and is written to (`None`: never persisted, as in tests).
     pub file: Option<PathBuf>,
     /// Whether `file` is the portable `OpenRB-338.toml` next to the program (task-289): a
@@ -295,6 +301,7 @@ pub struct Values {
     pattern_editor_808_pos: Option<[i32; 2]>,
     pattern_editor_909_pos: Option<[i32; 2]>,
     audio: AudioChoice,
+    section_midi_leds: bool,
 }
 
 /// Equal when the public fields are (the save bookkeeping is not compared).
@@ -322,6 +329,7 @@ impl Default for Settings {
             pattern_editor_808_pos: None,
             pattern_editor_909_pos: None,
             audio: AudioChoice::default(),
+            section_midi_leds: true,
             file: None,
             portable: false,
             warned: false,
@@ -329,6 +337,7 @@ impl Default for Settings {
             load_error: None,
             base: Box::new(Values {
                 startup_sound: true,
+                section_midi_leds: true,
                 ..Values::default()
             }),
             noted: Vec::new(),
@@ -422,6 +431,7 @@ struct Stored<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     audio_sample_rate: Option<u32>,
     audio_buffer_size: u32,
+    section_midi_leds: bool,
     // a table, so last
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     preferred_mods: BTreeMap<&'a str, &'a str>,
@@ -556,6 +566,9 @@ impl Settings {
         if let Some(b) = table.get("startup_sound").and_then(|v| v.as_bool()) {
             s.startup_sound = b;
         }
+        if let Some(b) = table.get("section_midi_leds").and_then(|v| v.as_bool()) {
+            s.section_midi_leds = b;
+        }
         s.songs_dir = table.get("songs_dir").and_then(path_of);
         s.mods_dir = table.get("mods_dir").and_then(path_of);
         s.last_song_dir = table.get("last_song_dir").and_then(path_of);
@@ -634,6 +647,7 @@ impl Settings {
             pattern_editor_808_pos: self.pattern_editor_808_pos,
             pattern_editor_909_pos: self.pattern_editor_909_pos,
             audio: self.audio.clone(),
+            section_midi_leds: self.section_midi_leds,
         }
     }
 
@@ -686,6 +700,9 @@ impl Settings {
         }
         if set("audio") || v.audio != b.audio {
             m.audio = v.audio;
+        }
+        if set("section_midi_leds") || v.section_midi_leds != b.section_midi_leds {
+            m.section_midi_leds = v.section_midi_leds;
         }
         if self.noted.is_empty() && v.recent != b.recent {
             // The list was assigned as a whole.
@@ -753,6 +770,13 @@ impl Settings {
     pub fn set_startup_sound(&mut self, on: bool) {
         self.startup_sound = on;
         self.dirty.insert("startup_sound".into());
+    }
+
+    /// Sets `section_midi_leds` (this fork's per-section MIDI LEDs); the next save writes it
+    /// whatever the file holds.
+    pub fn set_section_midi_leds(&mut self, on: bool) {
+        self.section_midi_leds = on;
+        self.dirty.insert("section_midi_leds".into());
     }
 
     /// Sets the main window's skin (`theme`); the next save writes it whatever the file holds.
@@ -870,6 +894,7 @@ impl Settings {
             audio_device_name: m.audio.device_name.as_deref(),
             audio_sample_rate: m.audio.rate,
             audio_buffer_size: m.audio.buffer,
+            section_midi_leds: m.section_midi_leds,
             preferred_mods: m
                 .preferred_mods
                 .iter()
@@ -896,6 +921,7 @@ impl Settings {
         self.pattern_editor_808_pos = m.pattern_editor_808_pos;
         self.pattern_editor_909_pos = m.pattern_editor_909_pos;
         self.audio = m.audio.clone();
+        self.section_midi_leds = m.section_midi_leds;
         *self.base = m;
         self.noted.clear();
         self.dirty.clear();

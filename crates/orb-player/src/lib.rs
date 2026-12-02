@@ -475,6 +475,10 @@ pub struct Snapshot {
     /// The MIDI messages received so far ([`Audio::midi_received`]): the MIDI LED lights when
     /// it changes.
     pub midi_in: u64,
+    /// The MIDI messages received so far on each section's channel (channels 1..4: 303-1,
+    /// 303-2, 808, 909; [`Audio::section_midi_received`]): this fork's per-section MIDI LEDs
+    /// light when one changes. Only counts: nothing reads them for the sound.
+    pub section_midi_in: [u64; 4],
 }
 
 /// The current song's track events (task-057), as the callback last copied them: after a song
@@ -544,6 +548,8 @@ pub struct Audio {
     host_sync: bool,
     /// [`Snapshot::midi_in`].
     midi_in: u64,
+    /// [`Snapshot::section_midi_in`].
+    section_midi_in: [u64; 4],
     /// A copy of the snapshot last published, for the callback's owner.
     last: Snapshot,
 }
@@ -595,6 +601,7 @@ impl Player {
             loads: 0,
             host_sync: false,
             midi_in: 0,
+            section_midi_in: [0; 4],
             last: Snapshot::default(),
         };
         audio.publish();
@@ -1099,6 +1106,7 @@ impl Audio {
         s.output_errors = self.output_errors;
         s.host_sync = self.host_sync;
         s.midi_in = self.midi_in;
+        s.section_midi_in = self.section_midi_in;
         self.last = *s;
         self.snapshot.publish();
         // the tracks, when they changed: copied into lists that have the room
@@ -1196,6 +1204,15 @@ impl Audio {
     /// Counts `n` MIDI messages received into [`Snapshot::midi_in`].
     pub fn midi_received(&mut self, n: u64) {
         self.midi_in = self.midi_in.wrapping_add(n);
+    }
+
+    /// Counts one MIDI message on MIDI channel `channel` (0-based) into
+    /// [`Snapshot::section_midi_in`]: channels 0..=3 are the sections 303-1, 303-2, 808 and
+    /// 909; any other channel counts nowhere.
+    pub fn section_midi_received(&mut self, channel: u8) {
+        if let Some(n) = self.section_midi_in.get_mut(channel as usize) {
+            *n = n.wrapping_add(1);
+        }
     }
 
     /// A device callback output silence because the resampler failed.

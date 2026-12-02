@@ -984,6 +984,59 @@ fn the_leds_follow_the_snapshot_flags() {
     );
 }
 
+/// This fork's per-section MIDI LEDs in the plugin's editor: a note on channel 3 lights the
+/// 808's only, for a moment; channel 16 lights none; Options > Show MIDI LEDs per Section hides
+/// them all. The LEDs show the counts of the snapshot the previous frame's sync took (one
+/// frame later than the transport's MIDI LED).
+#[test]
+fn the_section_leds_follow_their_channels_and_the_setting() {
+    let p = with("303_accent0");
+    p.set_mode(Mode::Latch);
+    let mut h = Harness::new(p);
+    h.process(&[]);
+    h.frame(vec![]);
+    assert!(h.app.settings.section_midi_leds, "on by default");
+    assert_eq!(h.app.section_leds(), Some([false; 4]), "shown, dark");
+    let note = |channel| HostEvent {
+        frame: 0,
+        message: Message::NoteOn {
+            channel,
+            note: 36,
+            velocity: 100,
+        },
+    };
+    h.process(&[note(2)]);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(
+        h.app.section_leds(),
+        Some([false, false, true, false]),
+        "808"
+    );
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    assert_eq!(h.app.section_leds(), Some([false; 4]), "dark again");
+    h.process(&[note(15)]);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(h.app.section_leds(), Some([false; 4]), "channel 16: none");
+    assert_eq!(
+        h.app.plugin_leds().map(|l| l.1),
+        Some(true),
+        "the MIDI LED counts it"
+    );
+    h.app.command(Cmd::ToggleSectionMidiLeds);
+    assert!(!h.app.settings.section_midi_leds);
+    h.process(&[note(0)]);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(h.app.section_leds(), None, "hidden");
+    h.app.command(Cmd::ToggleSectionMidiLeds);
+    h.frame(vec![]);
+    assert!(h.app.section_leds().is_some(), "shown again");
+}
+
 #[test]
 fn file_open_and_new_keep_the_mode() {
     let mut h = Harness::new(OrbParams::new());

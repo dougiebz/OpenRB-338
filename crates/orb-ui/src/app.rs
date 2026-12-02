@@ -258,6 +258,8 @@ pub struct App {
     /// of the last frame (1 with the classic skin alone, 0 with the modern one alone).
     fade: Option<crate::skin::fade::Fade>,
     overlay_alpha: f32,
+    /// This fork's per-section MIDI LEDs (`crate::section_leds`).
+    section_leds: crate::section_leds::SectionLeds,
     /// The size of the splash picture the last frame gave the skins (for tests).
     splash_in_frame: Option<[usize; 2]>,
     shot: Option<Shot>,
@@ -374,6 +376,7 @@ impl App {
             vector: crate::skin::svg::modern(),
             fade: None,
             overlay_alpha: 0.0,
+            section_leds: Default::default(),
             splash_in_frame: None,
             shot,
             frame_stats: FrameStats::from_env(),
@@ -448,6 +451,12 @@ impl App {
     /// The size in pixels of the picture the last frame's skins got (task-309).
     pub fn splash_in_frame_size(&self) -> Option<[usize; 2]> {
         self.splash_in_frame
+    }
+
+    /// Which of this fork's per-section MIDI LEDs the last frame lit (303-1, 303-2, 808, 909);
+    /// `None` when Options > Show MIDI LEDs per Section has them hidden.
+    pub fn section_leds(&self) -> Option<[bool; 4]> {
+        self.section_leds.shown()
     }
 
     /// The classic overlay's alpha of the last frame while a crossfade runs (task-268).
@@ -1421,6 +1430,11 @@ impl App {
             }
             self.overlay_alpha = to;
         }
+        // this fork's per-section MIDI LEDs, over whatever skin is drawn, from the counts the
+        // last frame's sync saw (reading the snapshot here, before the sync, would take it
+        // from under the sync and the repaint rule)
+        let (theme, visible) = (self.theme(), self.settings.section_midi_leds);
+        self.section_leds.paint(ui, &view, theme, visible, now);
         // a plugin's LEDs, menus and resize corner (task-201)
         self.plugin_ui(ui, &view, now);
 
@@ -1429,6 +1443,9 @@ impl App {
         if let Some(link) = &mut self.link {
             let before = link.recorded_revision();
             link.sync(&mut self.panel);
+            // this fork's per-section MIDI LEDs: the counts of the snapshot the sync took
+            self.section_leds
+                .take_counts(link.player().snapshot().section_midi_in);
             // a plugin's Play light is its preview, not the engine's play state: the host's
             // transport does not light it (task-217)
             if let Some(on) = self.plugin.as_ref().and_then(|p| p.embed.previewing()) {
