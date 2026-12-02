@@ -22,6 +22,7 @@ use crate::app::{App, View};
 use crate::drum_editor::{AC, DRUMS, DrumAct, Entry, Machine, cell};
 use crate::editor_frame::STEPS;
 use crate::pattern_editor::{self as pe, Act, Flag, PITCHES};
+use crate::row_menu::{self, MenuInfo, Target};
 use crate::skin::reborn::{ORANGE, PRINT, RED, screen};
 
 /// The inset of a grid editor in its display, in panel pixels.
@@ -134,7 +135,8 @@ fn press(ui: &Ui, id: egui::Id, rect: Rect, rows: usize, was_down: &mut bool) ->
             Color32::from_white_alpha(22),
         );
     }
-    let down = r.is_pointer_button_down_on();
+    // the primary button only: a right click opens the row's menu (`crate::row_menu`)
+    let down = r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
     let first = !*was_down;
     *was_down = down;
     if down {
@@ -321,6 +323,7 @@ impl App {
             None => self.editor_follow(r),
         }
         let pattern = self.panel.rows[r].pattern;
+        let info = MenuInfo::of(self, r);
         let Some(link) = &self.link else {
             return;
         };
@@ -577,6 +580,16 @@ impl App {
                         Some(Press::Release) => asks.push(Ask::Synth(Act::Release)),
                         _ => {}
                     }
+                    // this fork's right-click menu (`crate::row_menu`)
+                    let mut menu = None;
+                    let pr = PITCHES as usize;
+                    let t = |p| cell_at(notes, pr, p).map(|_| Target::Notes);
+                    row_menu::attach(ui, id("notes"), notes, t, &info, &mut menu);
+                    let t = |p| cell_at(flags, rows, p).map(|(_, r)| Target::Flag(Flag::ALL[r]));
+                    row_menu::attach(ui, id("flags"), flags, t, &info, &mut menu);
+                    if let Some(c) = menu {
+                        asks.push(Ask::Synth(Act::Row(c)));
+                    }
                 } else {
                     g.upper_down = false;
                     g.lower_down = false;
@@ -652,6 +665,21 @@ impl App {
                         }
                         Some(Press::Release) => asks.push(Ask::Drum(DrumAct::Release)),
                         _ => {}
+                    }
+                    // this fork's right-click menu (`crate::row_menu`)
+                    let mut menu = None;
+                    let t = |p| {
+                        cell_at(drums, DRUMS, p).map(|(step, r)| Target::Drum {
+                            column: r + 1,
+                            step,
+                        })
+                    };
+                    row_menu::attach(ui, id("drums"), drums, t, &info, &mut menu);
+                    let t =
+                        |p| cell_at(ac, 1, p).map(|(step, _)| Target::Drum { column: AC, step });
+                    row_menu::attach(ui, id("ac"), ac, t, &info, &mut menu);
+                    if let Some(c) = menu {
+                        asks.push(Ask::Drum(DrumAct::Row(c)));
                     }
                 } else {
                     g.upper_down = false;

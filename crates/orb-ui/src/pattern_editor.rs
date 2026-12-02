@@ -222,6 +222,8 @@ pub enum Act {
     },
     /// The mouse went up: the end of a drag.
     Release,
+    /// A command of the grid's right-click menu (this fork's, [`crate::row_menu`]).
+    Row(crate::row_menu::RowCmd),
 }
 
 /// A drag on a grid.
@@ -326,6 +328,8 @@ struct Shown {
     /// The step the 303 plays in this pattern, if it plays it.
     playing: Option<usize>,
     paste: bool,
+    /// The right-click menu's information (this fork's, `crate::row_menu`).
+    menu: crate::row_menu::MenuInfo,
 }
 
 impl App {
@@ -541,6 +545,7 @@ impl App {
                     wrote: wrote || changed,
                 });
             }
+            Act::Row(c) => self.row_cmd(k, p, c),
             Act::Release => {
                 if let Some(Gesture::Notes {
                     last: (step, _),
@@ -595,6 +600,7 @@ impl App {
             // the system clipboard is not read every frame: Paste is always enabled, and a text
             // that is no pattern of this device is answered on the status line
             paste: true,
+            menu: crate::row_menu::MenuInfo::of(self, k),
         };
         let plugin = self.is_plugin();
         let saved = if plugin {
@@ -775,6 +781,9 @@ fn window_ui(ui: &mut Ui, e: &mut Editor, s: &Shown, acts: &mut Vec<Act>) -> boo
         Some(Press::Release) => acts.push(Act::Release),
         _ => {}
     }
+    let mut menu = None;
+    let target = |p| frame::cell_at(grid, rows, p).map(|_| crate::row_menu::Target::Notes);
+    crate::row_menu::attach(ui, id, grid, target, &s.menu, &mut menu);
     // Transpose up and down at the grid's right, the pair centered on the piano roll
     let mid_y = grid.center().y;
     let tx = grid.right() + GAP;
@@ -837,6 +846,14 @@ fn window_ui(ui: &mut Ui, e: &mut Editor, s: &Shown, acts: &mut Vec<Act>) -> boo
         }) => acts.push(Act::FlagMove { step }),
         Some(Press::Release) => acts.push(Act::Release),
         _ => {}
+    }
+    let target = |p| {
+        frame::cell_at(flags, frows, p)
+            .map(|(_, row)| crate::row_menu::Target::Flag(Flag::ALL[row]))
+    };
+    crate::row_menu::attach(ui, id, flags, target, &s.menu, &mut menu);
+    if let Some(c) = menu {
+        acts.push(Act::Row(c));
     }
 
     // ---- Shift at the bottom, centered under the step grid ----
