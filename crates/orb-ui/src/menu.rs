@@ -78,6 +78,8 @@ pub enum Then {
     New,
     /// Close the window.
     Quit,
+    /// Open the DJ song just made ([`crate::djsong`]; this fork's).
+    DjSong,
 }
 
 /// The prompt's answers.
@@ -181,6 +183,8 @@ pub enum Cmd {
     LibraryPattern,
     /// Generate > Library: All Four Rows ([`App::library_rows`]; this fork's).
     LibraryRows,
+    /// Generate > DJ Song... ([`crate::djsong`]; this fork's).
+    DjSong,
     /// The menu bar's ReBorn icon ([`App::toggle_reborn`]; this fork's addition).
     ToggleReborn,
     /// Options > Remote Control on or off (this fork's, [`crate::remote`]).
@@ -672,6 +676,11 @@ impl App {
     /// with that kit.
     pub fn adopt(&mut self, path: &Path, opened: session::Opened) {
         self.action(|s| s.adopt_as(Some(path.to_path_buf()), opened, None));
+    }
+
+    /// Opens `opened` as an Untitled song (this fork's DJ song generator).
+    pub(crate) fn adopt_untitled(&mut self, opened: session::Opened) {
+        self.action(|s| s.adopt_as(None, opened, None));
     }
 
     /// [`App::adopt`] for a song that may have no file (`path` is `None`: Untitled) and may be
@@ -1502,6 +1511,7 @@ impl App {
                 }
             }
             Cmd::LibraryRows => self.library_rows(),
+            Cmd::DjSong => self.dj.window = true,
             Cmd::BigEditor => self.open_big_editor(),
             Cmd::InitLoop => self.init_from_pattern(false),
             Cmd::InitSong => {
@@ -2115,6 +2125,7 @@ impl App {
             Then::Demo(p) => self.open_demo_now(&p),
             Then::New => self.new_now(),
             Then::Quit => self.allow_close = true,
+            Then::DjSong => self.dj_open_pending(),
         }
     }
 
@@ -2171,6 +2182,7 @@ impl App {
             Then::Open(_) | Then::Demo(_) => "before opening another song",
             Then::New => "before starting a new song",
             Then::Quit => "before closing",
+            Then::DjSong => "before opening the DJ song",
         };
         let frame = Frame::new()
             .fill(SLATE_DARK)
@@ -2662,6 +2674,14 @@ impl App {
                 );
             if r.clicked() {
                 *cmd = Some(Cmd::LibraryRows);
+            }
+            ui.separator();
+            let r = item_if(ui, song, "DJ Song...", None).on_hover_text(
+                "A whole song for DJ mixes: drums build up, the 303s fade in, breaks, a \
+                 breakdown, and an outro that ends on drums without the bass drum.",
+            );
+            if r.clicked() {
+                *cmd = Some(Cmd::DjSong);
             }
             // the generator's history of the focused row
             let row = self.focused_editor().unwrap_or(self.panel.focus).min(3);

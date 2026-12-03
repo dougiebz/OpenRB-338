@@ -186,3 +186,87 @@ fn all_four_rows_from_the_library_share_one_key() {
     // the picks went into the generator's history
     assert!(h.app.gen_history[0].position().is_some());
 }
+
+/// Generate > DJ Song...: the song replaces the open one (Untitled, modified), in song mode,
+/// its tracks loaded, the 909's first pattern the bass drum alone; from the library and from
+/// the generator.
+#[test]
+fn a_dj_song_opens_in_song_mode() {
+    let mut h = Harness::new();
+    let lib = library::scan(Some(&songs_dir()), None, &Progress::default());
+    library::write(
+        &library::folder(h.app.settings.file.as_ref().unwrap()),
+        &lib,
+    )
+    .unwrap();
+    for source in [
+        orb_ui::djsong::Source::Library,
+        orb_ui::djsong::Source::Generated,
+    ] {
+        h.app.dj.source303 = source;
+        h.app.dj.drums = source;
+        h.app.dj.options.poly = orb_ui::djsong::Poly::Phrase5;
+        h.app.generate_dj_song();
+        h.frame(vec![]);
+        h.frame(vec![]);
+        assert!(h.app.doc.modified);
+        assert!(h.app.doc.path.is_none());
+        assert_eq!(h.app.doc.source.glob.song_mode, 1);
+        let link = h.app.link.as_ref().unwrap();
+        assert!(!link.loaded_tracks()[4].is_empty(), "the 909's track");
+        let kick = link.pattern(3, 0);
+        let bd = (0..16).any(|s| kick[2 + 12 * s + 1] != 0);
+        let others = (0..16).any(|s| (2..12).any(|j| kick[2 + 12 * s + j] != 0));
+        assert!(bd && !others, "A1 is the bass drum alone");
+        assert!(orb_ui::link::is_empty_pattern(0, link.pattern(0, 31)));
+        let status = h.app.status.clone().unwrap_or_default();
+        assert!(status.starts_with("DJ Song:"), "{status}");
+    }
+}
+
+/// A DJ song from a real library, saved for listening: `ORB_LIB_DIR` (a folder holding
+/// `library.json` and `library.bin`), `ORB_DJ_OUT` (the .rbs to write), `ORB_DJ_TEMPO` (BPM).
+#[test]
+#[ignore]
+fn write_a_dj_song() {
+    let mut h = Harness::new();
+    let src = PathBuf::from(std::env::var_os("ORB_LIB_DIR").expect("ORB_LIB_DIR"));
+    let dst = library::folder(h.app.settings.file.as_ref().unwrap());
+    std::fs::create_dir_all(&dst).unwrap();
+    for f in [library::META, library::DATA] {
+        std::fs::copy(src.join(f), dst.join(f)).unwrap();
+    }
+    let bpm: f64 = std::env::var("ORB_DJ_TEMPO")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(132.0);
+    h.app.panel.set_tempo((bpm * 1000.0) as i32);
+    h.app.rng = orb_ui::random303::Rng::new(
+        std::env::var("ORB_DJ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(7),
+    );
+    h.app.generate_dj_song();
+    h.frame(vec![]);
+    h.frame(vec![]);
+    println!("{}", h.app.status.clone().unwrap_or_default());
+    let link = h.app.link.as_ref().unwrap();
+    let song =
+        orb_ui::document::compose(&h.app.doc.source, &h.app.panel, link, &h.app.doc.mod_name);
+    let out = PathBuf::from(std::env::var_os("ORB_DJ_OUT").expect("ORB_DJ_OUT"));
+    std::fs::write(&out, song.write().unwrap()).unwrap();
+    println!("wrote {}", out.display());
+    // the same song without its drums, to hear the 303s alone
+    let mut bare = song.clone();
+    for t in [3, 4] {
+        for e in &mut bare.tracks[t].events {
+            if e.ctrl == 1 {
+                e.value = orb_ui::djsong::SILENT;
+            }
+        }
+    }
+    bare.tr808.params[1] = orb_ui::djsong::SILENT;
+    bare.tr909.params[1] = orb_ui::djsong::SILENT;
+    std::fs::write(out.with_extension("no_drums.rbs"), bare.write().unwrap()).unwrap();
+}

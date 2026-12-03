@@ -21,6 +21,7 @@ pub mod clipboard;
 pub mod collection;
 pub mod controller;
 pub mod crash;
+pub mod djsong;
 pub mod document;
 pub mod drum_editor;
 pub mod editor_frame;
