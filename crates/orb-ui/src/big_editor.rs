@@ -256,7 +256,7 @@ impl App {
 
     /// Puts a note at `semi` on step `step` of 303 `r`'s pattern, or a rest with `rest`; with
     /// `keep` (a drag that wrote already) the Undo stays the drag's first.
-    fn big_note(&mut self, r: usize, step: usize, semi: i32, rest: bool, keep: bool) {
+    pub(crate) fn big_note(&mut self, r: usize, step: usize, semi: i32, rest: bool, keep: bool) {
         self.editor_edit(r, "Edit Pattern", keep, |b| {
             if rest {
                 with_rest(b, step)
