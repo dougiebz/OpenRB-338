@@ -38,6 +38,7 @@ pub mod logo_anim;
 pub mod menu;
 pub mod mod_info;
 pub mod model;
+pub mod musickey;
 pub mod palette;
 pub mod pattern_editor;
 pub mod pattern_json;

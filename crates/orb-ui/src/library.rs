@@ -43,7 +43,11 @@ pub const MAX_SOURCES: usize = 8;
 pub const MAX_FAILED: usize = 200;
 pub const META: &str = "library.json";
 pub const DATA: &str = "library.bin";
-const FORMAT: u32 = 1;
+/// 2 (2026-12-03): the keys of the songs and the 303 patterns. A library of another format is
+/// scanned again by the start-up check.
+pub const FORMAT: u32 = 2;
+/// No key (a drum pattern, a sound, a pattern of rests).
+pub const NO_KEY: u8 = 255;
 
 /// The library device of row `r` (0 and 1 the 303s, 2 the 808, 3 the 909).
 pub fn device_of_row(r: usize) -> usize {
@@ -80,6 +84,10 @@ pub struct Source {
     /// The sound of each row's device in this song (an index into the device's sound table),
     /// when the device plays a pattern.
     pub patches: [Option<u32>; 4],
+    /// The song's key as heard: both 303s' patterns, each moved by its Tune
+    /// ([`crate::musickey`]); none without 303 notes.
+    #[serde(default)]
+    pub key: Option<crate::musickey::Key>,
 }
 
 /// One table: entries of `len` bytes each, each with the sources it came from (`source * 4 +
@@ -90,6 +98,9 @@ pub struct Table {
     pub bytes: Vec<u8>,
     pub sources: Vec<Vec<u32>>,
     pub uses: Vec<u32>,
+    /// Per entry: the written key of a 303 pattern ([`crate::musickey::Key::code`]), else
+    /// [`NO_KEY`].
+    pub keys: Vec<u8>,
 }
 
 impl Table {
@@ -174,6 +185,59 @@ impl Library {
         self.sources.get(s)?.patches[row].map(|p| p as usize)
     }
 
+    /// The tempo (BPM * 1000) of the first song pattern `i` of table `d` came from.
+    pub fn pattern_tempo(&self, d: usize, i: usize) -> Option<u32> {
+        let (s, _) = self.patterns[d].first_source(i)?;
+        self.sources.get(s).map(|src| src.tempo)
+    }
+
+    /// The written key of 303 pattern `i`.
+    pub fn pattern_key(&self, i: usize) -> Option<crate::musickey::Key> {
+        crate::musickey::Key::from_code(*self.patterns[0].keys.get(i)?)
+    }
+
+    /// The patterns of table `d` from songs within `tol` (a fraction) of `tempo` (BPM * 1000;
+    /// any tempo when `None`) and, for the 303s, of written key `key` when one is given.
+    pub fn candidates(
+        &self,
+        d: usize,
+        tempo: Option<u32>,
+        tol: f64,
+        key: Option<crate::musickey::Key>,
+    ) -> Vec<usize> {
+        (0..self.patterns[d].count())
+            .filter(|&i| {
+                let t_ok = match (tempo, self.pattern_tempo(d, i)) {
+                    (None, _) => true,
+                    (Some(want), Some(t)) => {
+                        (f64::from(t) - f64::from(want)).abs() <= f64::from(want) * tol
+                    }
+                    (Some(_), None) => false,
+                };
+                t_ok && (d != 0 || key.is_none() || self.pattern_key(i) == key)
+            })
+            .collect()
+    }
+
+    /// A random pattern of table `d` near `tempo` (within 3%, then 6, 10, 20%, then any tempo)
+    /// and, for the 303s, of written key `key`; `None` when there is none.
+    pub fn pick_matching(
+        &self,
+        d: usize,
+        tempo: Option<u32>,
+        key: Option<crate::musickey::Key>,
+        rng: &mut crate::random303::Rng,
+    ) -> Option<usize> {
+        for tol in [0.03, 0.06, 0.10, 0.20] {
+            let c = self.candidates(d, tempo, tol, key);
+            if !c.is_empty() {
+                return Some(c[rng.below(c.len())]);
+            }
+        }
+        let c = self.candidates(d, None, 0.0, key);
+        (!c.is_empty()).then(|| c[rng.below(c.len())])
+    }
+
     /// One line of what the library holds.
     pub fn summary(&self) -> String {
         format!(
@@ -241,6 +305,12 @@ impl Builder {
         table.bytes.extend_from_slice(&bytes);
         table.sources.push(vec![tag]);
         table.uses.push(1);
+        let key = if t == 0 {
+            crate::musickey::pattern_key(&bytes).map_or(NO_KEY, |k| k.code())
+        } else {
+            NO_KEY
+        };
+        table.keys.push(key);
         self.seen[t].insert(bytes, i);
         i
     }
@@ -249,6 +319,7 @@ impl Builder {
     pub fn ingest(&mut self, song: &orb_engine::song::Song, path: &str, demo: bool) {
         let src = self.lib.sources.len() as u32;
         let mut patches = [None; 4];
+        let mut heard = [0.0f32; 12];
         for (row, patch_slot) in patches.iter_mut().enumerate() {
             let d = device_of_row(row);
             let payload = song.device_payload(engine_device(row));
@@ -263,6 +334,13 @@ impl Builder {
                     continue;
                 }
                 any = true;
+                if row < 2 {
+                    let h = crate::musickey::histogram(b);
+                    let h = crate::musickey::rotated(&h, crate::musickey::tune_semis(payload[2]));
+                    for (a, x) in heard.iter_mut().zip(h) {
+                        *a += x;
+                    }
+                }
                 self.add(d, b.to_vec(), src * 4 + row as u32);
             }
             if any {
@@ -283,6 +361,7 @@ impl Builder {
             mod_name: song.mod_name.clone(),
             tempo: song.globals.tempo,
             patches,
+            key: crate::musickey::detect(&heard),
         });
     }
 
@@ -412,6 +491,7 @@ struct TableMeta {
     count: usize,
     sources: Vec<Vec<u32>>,
     uses: Vec<u32>,
+    keys: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -464,6 +544,7 @@ pub fn write(dir: &Path, lib: &Library) -> Result<(), String> {
                 count: t.count(),
                 sources: t.sources.clone(),
                 uses: t.uses.clone(),
+                keys: t.keys.clone(),
             })
             .collect(),
     };
@@ -482,6 +563,13 @@ pub fn write(dir: &Path, lib: &Library) -> Result<(), String> {
     put(META, text.as_bytes())
 }
 
+/// The format of the library in `dir` (`None`: none there, or not readable).
+pub fn stored_format(dir: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(dir.join(META)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v.get("format")?.as_u64().map(|f| f as u32)
+}
+
 /// Reads the library in the folder `dir`.
 pub fn read(dir: &Path) -> Result<Library, String> {
     let mp = dir.join(META);
@@ -497,11 +585,12 @@ pub fn read(dir: &Path) -> Result<Library, String> {
     let data = std::fs::read(&dp).map_err(|e| format!("{}: {e}", dp.display()))?;
     let want: usize = meta.tables.iter().map(|t| t.len * t.count).sum();
     let sizes = [98, 194, 194, 12, 32, 33];
-    let shapes_ok = meta
-        .tables
-        .iter()
-        .zip(sizes)
-        .all(|(t, n)| t.len == n && t.sources.len() == t.count && t.uses.len() == t.count);
+    let shapes_ok = meta.tables.iter().zip(sizes).all(|(t, n)| {
+        t.len == n
+            && t.sources.len() == t.count
+            && t.uses.len() == t.count
+            && t.keys.len() == t.count
+    });
     if data.len() != want || !shapes_ok {
         return Err(format!("{}: does not match {}", dp.display(), META));
     }
@@ -514,6 +603,7 @@ pub fn read(dir: &Path) -> Result<Library, String> {
             bytes: data[at..at + n].to_vec(),
             sources: t.sources,
             uses: t.uses,
+            keys: t.keys,
         };
         at += n;
         if k < 3 {
@@ -575,6 +665,9 @@ impl State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibCmd {
     RandomPattern,
+    /// A random pattern from songs near the current tempo; a 303's in the key the other 303
+    /// plays ([`App::library_matching`]).
+    MatchingPattern,
     /// Back (false) or on (true) from the row's last library pattern.
     StepPattern(bool),
     RandomSound,
@@ -597,7 +690,7 @@ impl App {
             return;
         }
         if let Some(dir) = self.library_folder()
-            && dir.join(META).exists()
+            && stored_format(&dir) == Some(FORMAT)
         {
             match read(&dir) {
                 Ok(l) => self.lib.lib = Some(Arc::new(l)),
@@ -656,7 +749,29 @@ impl App {
         if self.lib.auto && !self.lib.checked {
             self.lib.checked = true;
             if let Some(dir) = self.library_folder() {
-                if dir.join(META).exists() {
+                let old = stored_format(&dir).is_some_and(|f| f != FORMAT);
+                if old {
+                    // an older library: scanned again from its folders (or the settings')
+                    let meta_dirs = std::fs::read_to_string(dir.join(META))
+                        .ok()
+                        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+                    let get = |k: &str| {
+                        meta_dirs
+                            .as_ref()
+                            .and_then(|v| v.get(k)?.as_str().map(PathBuf::from))
+                    };
+                    let songs = get("songs_dir").or_else(|| self.settings.songs_dir.clone());
+                    let mods = get("mods_dir").or_else(|| {
+                        self.settings
+                            .mods_dir
+                            .clone()
+                            .filter(|p| !crate::collection::is_mods_folder(Some(p)))
+                    });
+                    self.start_library_scan(songs, mods);
+                    self.status = Some(
+                        "Pattern library: scanning again to add the keys and tempos...".into(),
+                    );
+                } else if dir.join(META).exists() {
                     let (tx, rx) = mpsc::channel();
                     std::thread::spawn(move || {
                         let _ = tx.send(Done::Loaded(read(&dir)));
@@ -770,6 +885,12 @@ impl App {
                     Some(l) => {
                         ui.label(format!("Scanned {}.", l.scanned));
                         ui.label(l.summary());
+                        let keyed = l.sources.iter().filter(|s| s.key.is_some()).count();
+                        ui.label(format!(
+                            "Keys found for {} of {} songs (the rest have no 303 notes).",
+                            group(keyed),
+                            group(l.sources.len())
+                        ));
                         if l.mods_without_demo > 0 {
                             ui.label(format!(
                                 "{} mods have no demo song.",
@@ -854,6 +975,98 @@ impl App {
         self.doc.modified = true;
     }
 
+    /// The 303 of row `r`'s Tune knob, as the engine's value.
+    pub fn tune_of(&self, r: usize) -> u8 {
+        let id = format!("tb303_{}.tune", r.min(1) + 1);
+        crate::behavior::knob_send(self.panel.knob(&id)).clamp(0, 127) as u8
+    }
+
+    /// The key 303 row `r` plays (its pattern's key moved by its Tune); `None` for a drum row or
+    /// a pattern of rests.
+    pub fn heard_key(&self, r: usize) -> Option<crate::musickey::Key> {
+        if r >= 2 {
+            return None;
+        }
+        let link = self.link.as_ref()?;
+        let b = link.pattern(r, self.panel.rows[r].pattern);
+        crate::musickey::pattern_key(b)
+            .map(|k| k.moved(crate::musickey::tune_semis(self.tune_of(r))))
+    }
+
+    /// Writes library pattern `i` (of row `r`'s device) into pattern `p` of row `r` through the
+    /// generator's history (Previous/Next Generated go back to what was there).
+    fn library_write(&mut self, lib: &Library, r: usize, p: u8, i: usize, what: &'static str) {
+        let d = device_of_row(r);
+        self.lib.pos[r] = Some(i);
+        self.gen_write(r, p, lib.patterns[d].get(i).to_vec(), what);
+    }
+
+    /// A pattern for row `r` from songs near the current tempo; a 303's in the key the other 303
+    /// plays (any key when it plays none). False when the library has none.
+    pub fn library_matching(&mut self, r: usize, p: u8) -> bool {
+        self.library_load_now();
+        let Some(lib) = self.lib.lib.clone() else {
+            self.open_library_window();
+            return false;
+        };
+        let d = device_of_row(r);
+        let tempo = Some(self.panel.transport.tempo.max(1) as u32);
+        let want = if r < 2 { self.heard_key(1 - r) } else { None };
+        let written = want.map(|k| k.moved(-crate::musickey::tune_semis(self.tune_of(r))));
+        let name = crate::menu::ROW_NAMES[r.min(3)];
+        let Some(i) = lib.pick_matching(d, tempo, written, &mut self.rng) else {
+            self.status = Some(format!("{name}: no matching library pattern"));
+            return false;
+        };
+        self.library_write(&lib, r, p, i, "Library Pattern");
+        let from = lib.pattern_source_name(d, i).unwrap_or_default();
+        let key = self
+            .heard_key(r)
+            .map_or(String::new(), |k| format!(", {}", k.name()));
+        self.status = Some(format!("{name}: library pattern from {from}{key}"));
+        true
+    }
+
+    /// Generate > Library: All Four Rows: every row's selected pattern from the library, from
+    /// songs near the current tempo, both 303s in one key as heard (a key picked at random from
+    /// what 303-1 can play at this tempo). Undo puts back the last row's pattern.
+    pub fn library_rows(&mut self) {
+        if self.pattern_target().is_none() {
+            return;
+        }
+        self.library_load_now();
+        let Some(lib) = self.lib.lib.clone() else {
+            self.open_library_window();
+            return;
+        };
+        let tempo = Some(self.panel.transport.tempo.max(1) as u32);
+        let tunes = [
+            crate::musickey::tune_semis(self.tune_of(0)),
+            crate::musickey::tune_semis(self.tune_of(1)),
+        ];
+        // 303-1 first, in any key; its key as heard is the song's
+        let mut heard = None;
+        let mut picks: [Option<usize>; 4] = [None; 4];
+        if let Some(i) = lib.pick_matching(0, tempo, None, &mut self.rng) {
+            picks[0] = Some(i);
+            heard = lib.pattern_key(i).map(|k| k.moved(tunes[0]));
+        }
+        picks[1] = lib.pick_matching(0, tempo, heard.map(|k| k.moved(-tunes[1])), &mut self.rng);
+        picks[2] = lib.pick_matching(1, tempo, None, &mut self.rng);
+        picks[3] = lib.pick_matching(2, tempo, None, &mut self.rng);
+        for (r, pick) in picks.iter().enumerate() {
+            if let Some(i) = *pick {
+                let p = self.panel.rows[r].pattern;
+                self.library_write(&lib, r, p, i, "Library: All Four Rows");
+            }
+        }
+        let bpm = self.panel.transport.tempo as f64 / 1000.0;
+        let key = heard.map_or("no key".to_string(), |k| k.name());
+        self.status = Some(format!(
+            "Library: all four rows from songs near {bpm:.0} BPM, in {key}"
+        ));
+    }
+
     /// The right-click menu's library command `c` on pattern `p` of row `r`.
     pub fn library_cmd(&mut self, r: usize, p: u8, c: LibCmd) {
         if c == LibCmd::Open {
@@ -891,6 +1104,9 @@ impl App {
                     group(i + 1),
                     group(n)
                 ));
+            }
+            LibCmd::MatchingPattern => {
+                self.library_matching(r, p);
             }
             LibCmd::RandomSound | LibCmd::PatternSound => {
                 let n = lib.patches[d].count();
