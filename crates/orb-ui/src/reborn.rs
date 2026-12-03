@@ -324,6 +324,9 @@ impl App {
         }
         let pattern = self.panel.rows[r].pattern;
         let info = MenuInfo::of(self, r);
+        // this fork's key display: both 303s' Tune and the keys they play
+        let tune = [self.tune_of(0), self.tune_of(1)];
+        let keys_heard = [self.heard_key(0), self.heard_key(1)];
         let Some(link) = &self.link else {
             return;
         };
@@ -370,10 +373,40 @@ impl App {
             t,
             PRINT,
         );
+        let mut after = pat.right();
+        // this fork's: the key the 303 plays (its pattern's key moved by its Tune)
+        if r < 2
+            && let Some(k) = crate::musickey::pattern_key(&bytes)
+        {
+            let k = k.moved(crate::musickey::tune_semis(tune[r]));
+            let other = keys_heard[1 - r];
+            let color = if other.is_some_and(|o| o != k) {
+                RED
+            } else {
+                PRINT
+            };
+            let lab = text(
+                ui,
+                pos2(after + 6.0 * s, cy),
+                egui::Align2::LEFT_CENTER,
+                "KEY",
+                t * 0.8,
+                ORANGE,
+            );
+            after = text(
+                ui,
+                pos2(lab.right() + 3.0 * s, cy),
+                egui::Align2::LEFT_CENTER,
+                &k.short(),
+                t,
+                color,
+            )
+            .right();
+        }
         if bytes[0] != 0 {
             text(
                 ui,
-                pos2(pat.right() + 6.0 * s, cy),
+                pos2(after + 6.0 * s, cy),
                 egui::Align2::LEFT_CENTER,
                 "SHUFFLE",
                 t * 0.8,

@@ -223,6 +223,11 @@ pub fn menu(ui: &mut Ui, t: Target, info: &MenuInfo, out: &mut Option<RowCmd>) {
                 ui.menu_button(format!("Library ({} patterns)", group(n)), |ui| {
                     item(
                         ui,
+                        "Matching Library Pattern (key, tempo)".into(),
+                        RowCmd::Library(LibCmd::MatchingPattern),
+                    );
+                    item(
+                        ui,
                         "Random Library Pattern".into(),
                         RowCmd::Library(LibCmd::RandomPattern),
                     );

@@ -145,3 +145,44 @@ fn the_row_menu_takes_patterns_and_sounds_from_the_library() {
     // pattern from before
     assert_ne!(before, lib.patterns[1].get(0));
 }
+
+/// Generate > Library: All Four Rows: every row from the library; both 303s play one key; a
+/// 303's matching pick plays the other 303's key; the library keeps the songs' keys and tempos.
+#[test]
+fn all_four_rows_from_the_library_share_one_key() {
+    let mut h = Harness::new();
+    let lib = library::scan(Some(&songs_dir()), None, &Progress::default());
+    assert!(lib.sources.iter().any(|s| s.key.is_some()));
+    assert!(lib.sources.iter().all(|s| s.tempo > 0));
+    assert_eq!(lib.patterns[0].keys.len(), lib.patterns[0].count());
+    library::write(
+        &library::folder(h.app.settings.file.as_ref().unwrap()),
+        &lib,
+    )
+    .unwrap();
+    for _ in 0..20 {
+        h.app.library_rows();
+        h.frame(vec![]);
+        let link = h.app.link.as_ref().unwrap();
+        for r in 0..4 {
+            let i = h.app.lib.pos[r].expect("a library pick");
+            let d = library::device_of_row(r);
+            assert_eq!(
+                link.pattern(r, h.app.panel.rows[r].pattern),
+                lib.patterns[d].get(i)
+            );
+        }
+        if let (Some(a), Some(b)) = (h.app.heard_key(0), h.app.heard_key(1)) {
+            assert_eq!(a, b, "both 303s in one key");
+        }
+    }
+    // one row: 303-2 matches what 303-1 plays
+    let p = h.app.panel.rows[1].pattern;
+    if h.app.library_matching(1, p)
+        && let (Some(a), Some(b)) = (h.app.heard_key(0), h.app.heard_key(1))
+    {
+        assert_eq!(a, b);
+    }
+    // the picks went into the generator's history
+    assert!(h.app.gen_history[0].position().is_some());
+}

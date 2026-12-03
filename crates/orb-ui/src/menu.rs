@@ -177,6 +177,10 @@ pub enum Cmd {
     GeneratePattern,
     /// Generate > Generate All Four Rows ([`App::generate_rows`]; this fork's addition).
     GenerateRows,
+    /// Generate > Library Pattern (matching) ([`App::library_matching`]; this fork's).
+    LibraryPattern,
+    /// Generate > Library: All Four Rows ([`App::library_rows`]; this fork's).
+    LibraryRows,
     /// The menu bar's ReBorn icon ([`App::toggle_reborn`]; this fork's addition).
     ToggleReborn,
     /// Options > Remote Control on or off (this fork's, [`crate::remote`]).
@@ -1492,6 +1496,12 @@ impl App {
             Cmd::GenStyle(i) => self.gen_style = i,
             Cmd::GeneratePattern => self.generate_pattern(),
             Cmd::GenerateRows => self.generate_rows(),
+            Cmd::LibraryPattern => {
+                if let Some((r, p)) = self.pattern_target() {
+                    self.library_matching(r, p);
+                }
+            }
+            Cmd::LibraryRows => self.library_rows(),
             Cmd::BigEditor => self.open_big_editor(),
             Cmd::InitLoop => self.init_from_pattern(false),
             Cmd::InitSong => {
@@ -2636,6 +2646,22 @@ impl App {
             );
             if r.clicked() {
                 *cmd = Some(Cmd::GenerateRows);
+            }
+            // this fork's pattern library: patterns users made, by tempo and key
+            let r = item_if(ui, song, "Library Pattern (matching)", None).on_hover_text(
+                "A pattern from the library for the focused row: from songs near this tempo; \
+                 a 303's in the key the other 303 plays.",
+            );
+            if r.clicked() {
+                *cmd = Some(Cmd::LibraryPattern);
+            }
+            let r = item_if(ui, song, "Library: All Four Rows (same key, close tempo)", None)
+                .on_hover_text(
+                    "Patterns from the library for all four rows, from songs near this tempo, \
+                     both 303s in one key.",
+                );
+            if r.clicked() {
+                *cmd = Some(Cmd::LibraryRows);
             }
             // the generator's history of the focused row
             let row = self.focused_editor().unwrap_or(self.panel.focus).min(3);
