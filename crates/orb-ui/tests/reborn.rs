@@ -382,3 +382,39 @@ fn the_menu_bar_icon_opens_and_closes_reborn() {
     app.command(Cmd::ToggleReborn);
     assert_eq!(app.theme(), Theme::Photo);
 }
+
+/// This fork's octave arrows: the 303 roll moves an octave up and down (three octaves); a
+/// click puts the note at the pitch shown (Up or Down set), a second click on it makes a rest.
+#[test]
+fn the_octave_arrows_move_the_303_roll() {
+    let mut h = Harness::new();
+    assert_eq!(h.app.reborn_octave(0), 0);
+    let up = h.spot(0, Spot::OctaveUp);
+    h.click(up.center());
+    assert_eq!(h.app.reborn_octave(0), 1);
+    h.click(up.center());
+    assert_eq!(h.app.reborn_octave(0), 1, "C3 is the top octave");
+    // the lowest key shown is now C3: semitone 12 + 2 = D3, the note D with Up
+    let c = h.spot(0, Spot::Note { step: 1, pitch: 2 });
+    h.click(c.center());
+    let b = h.pattern(0);
+    assert_eq!(orb_ui::big_editor::semi_of(&b, 1), Some(14));
+    assert_eq!(pe::note(&b, 1), Some(2));
+    assert!(pe::flag(&b, 1, Flag::Up));
+    // down two octaves: C1 .. C2, the note with Down
+    let down = h.spot(0, Spot::OctaveDown);
+    h.click(down.center());
+    h.click(down.center());
+    h.click(down.center());
+    assert_eq!(h.app.reborn_octave(0), -1);
+    let c = h.spot(0, Spot::Note { step: 4, pitch: 7 });
+    h.click(c.center());
+    let b = h.pattern(0);
+    assert_eq!(orb_ui::big_editor::semi_of(&b, 4), Some(-5));
+    assert!(pe::flag(&b, 4, Flag::Down));
+    // a click on the lit note makes the step a rest
+    h.click(c.center());
+    assert_eq!(orb_ui::big_editor::semi_of(&h.pattern(0), 4), None);
+    // the other 303's roll did not move
+    assert_eq!(h.app.reborn_octave(1), 0);
+}

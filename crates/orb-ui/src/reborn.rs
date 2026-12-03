@@ -2,9 +2,13 @@
 //! look ([`crate::skin::reborn`]) a grid editor of each row's current pattern sits in the
 //! inserted column beside the row, on the row's display ([`crate::skin::reborn::screen`]).
 //!
-//! - The 303 rows: the 13 pitches of the piano roll over the 16 steps, then the Up, Down, Accent
-//!   and Slide rows; a step without a note is a rest. The header shows the row, the pattern
-//!   (A1..D8), the shuffle and the length with its two arrows.
+//! - The 303 rows: 13 pitches of the piano roll (an octave, C to C) over the 16 steps, then the Up,
+//!   Down, Accent and Slide rows; a step without a note is a rest. The header shows the row, the
+//!   pattern (A1..D8), this fork's key, the shuffle, this fork's octave arrows and the length with
+//!   its two arrows. The octave arrows move the roll over the 303's three octaves (C1..C2, C2..C3,
+//!   C3..C4: the note with Down, plain, with Up); the roll shows the notes at their real pitch, a
+//!   click puts a note there (setting Up or Down as needed), and a step whose note is above or
+//!   below the octave shown gets a mark at the roll's top or bottom edge.
 //! - The 808 and 909 rows: the 11 instruments over the 16 steps (named as the panel names them),
 //!   then the AC row. The 909's header has the entry switch of its pattern editor (Cycle, Low,
 //!   High, Flam): flam is a value of a 909 cell, as in the song (`crate::drum_editor`).
@@ -66,6 +70,9 @@ pub enum Spot {
     /// The length's arrows.
     LengthDown,
     LengthUp,
+    /// This fork's octave arrows of a 303's roll.
+    OctaveDown,
+    OctaveUp,
     /// The 909's entry switch.
     Entry(Entry),
 }
@@ -89,12 +96,26 @@ struct RowGrid {
     /// The pattern and the playing step the grid showed.
     pattern: Option<u8>,
     playing: Option<usize>,
+    /// This fork's: the octave a 303's roll shows (-1, 0, 1: from C1, C2, C3), and a note drag
+    /// (Some(true) erases, Some(false) puts notes).
+    octave: i32,
+    paint: Option<bool>,
 }
 
 /// What a grid asks for.
 enum Ask {
     Synth(Act),
     Drum(DrumAct),
+    /// This fork's: the roll at a real pitch (`semi` from the 303's C, -12..=24).
+    NoteDown {
+        step: usize,
+        semi: i32,
+    },
+    NoteMove {
+        step: usize,
+        semi: i32,
+    },
+    NoteRelease,
 }
 
 /// The mouse on a grid in a frame.
@@ -262,6 +283,36 @@ fn arrow(ui: &Ui, id: egui::Id, r: Rect, right: bool, enabled: bool) -> bool {
     enabled && resp.clicked()
 }
 
+/// An up (or down) arrow button at `r`: true when clicked.
+fn varrow(ui: &Ui, id: egui::Id, r: Rect, up: bool, enabled: bool) -> bool {
+    let resp = ui.interact(r, id, Sense::click());
+    let color = if !enabled {
+        PRINT.gamma_multiply(0.3)
+    } else if resp.hovered() {
+        ORANGE
+    } else {
+        PRINT
+    };
+    let c = r.center();
+    let (w, h) = (r.width() * 0.38, r.height() * 0.3);
+    let pts = if up {
+        vec![
+            pos2(c.x - w, c.y + h),
+            pos2(c.x, c.y - h),
+            pos2(c.x + w, c.y + h),
+        ]
+    } else {
+        vec![
+            pos2(c.x - w, c.y - h),
+            pos2(c.x + w, c.y - h),
+            pos2(c.x, c.y + h),
+        ]
+    };
+    ui.painter()
+        .add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+    enabled && resp.clicked()
+}
+
 impl App {
     /// Draws the four grid editors in the ReBorn panel at `view` and, with `input`, runs what
     /// they are asked (nothing while the file browser, a prompt or the error box is open).
@@ -278,6 +329,11 @@ impl App {
     }
 
     /// Where the grid of row `row` (0..=3) drew `spot` last.
+    /// This fork's: the octave row `row`'s roll shows (-1, 0, 1).
+    pub fn reborn_octave(&self, row: usize) -> i32 {
+        self.reborn.rows.get(row).map_or(0, |g| g.octave)
+    }
+
     pub fn reborn_spot(&self, row: usize, spot: Spot) -> Option<Rect> {
         let g = self.reborn.rows.get(row)?;
         match spot {
@@ -455,6 +511,42 @@ impl App {
                 }),
             });
         }
+        // this fork's octave arrows of a 303's roll, left of the length: [v] C2 [^]
+        if machine.is_none() {
+            let oct = g.octave;
+            let ow = 8.0 * s;
+            let ou = Rect::from_center_size(
+                pos2(down.left() - 18.0 * s - ow / 2.0, cy),
+                vec2(ow, HEAD_H * s),
+            );
+            let ol =
+                Rect::from_center_size(pos2(ou.left() - 9.0 * s, cy), vec2(18.0 * s, HEAD_H * s));
+            let od = Rect::from_center_size(pos2(ol.left() - ow / 2.0, cy), vec2(ow, HEAD_H * s));
+            text(
+                ui,
+                ol.center(),
+                egui::Align2::CENTER_CENTER,
+                &crate::big_editor::pitch_name(12 * oct),
+                t,
+                ORANGE,
+            );
+            text(
+                ui,
+                pos2(od.left() - 2.0 * s, cy),
+                egui::Align2::RIGHT_CENTER,
+                "OCT",
+                t * 0.8,
+                PRINT,
+            );
+            g.buttons.push((Spot::OctaveDown, od));
+            g.buttons.push((Spot::OctaveUp, ou));
+            if varrow(ui, id("oct-"), od, false, input && oct > -1) {
+                g.octave = oct - 1;
+            }
+            if varrow(ui, id("oct+"), ou, true, input && oct < 1) {
+                g.octave = oct + 1;
+            }
+        }
         // the 909's entry switch, left of the length
         if let Some(now) = entry {
             let mut x = down.left() - 24.0 * s;
@@ -574,12 +666,35 @@ impl App {
                 }
                 paint_columns(ui, notes, len, playing, s);
                 paint_columns(ui, flags, len, playing, s);
+                let base = 12 * g.octave;
                 for st in 0..STEPS {
                     let past = st >= len;
-                    if let Some(n) = pe::note(&bytes, st).filter(|&n| n < PITCHES) {
-                        let c = cell_rect(notes, PITCHES as usize, st, (PITCHES - 1 - n) as usize);
+                    if let Some(semi) = crate::big_editor::semi_of(&bytes, st) {
                         let accent = pe::flag(&bytes, st, Flag::Accent);
-                        paint_cell(ui, c, dim(if accent { RED } else { ORANGE }, past), s);
+                        let color = dim(if accent { RED } else { ORANGE }, past);
+                        let n = semi - base;
+                        if (0..PITCHES as i32).contains(&n) {
+                            let c = cell_rect(
+                                notes,
+                                PITCHES as usize,
+                                st,
+                                (PITCHES as i32 - 1 - n) as usize,
+                            );
+                            paint_cell(ui, c, color, s);
+                        } else {
+                            // above or below the octave shown: a mark at the edge
+                            let col = cell_rect(notes, PITCHES as usize, st, 0);
+                            let y = if n < 0 {
+                                notes.bottom() - 1.2 * s
+                            } else {
+                                notes.top()
+                            };
+                            let m = Rect::from_min_size(
+                                pos2(col.left() + col.width() * 0.2, y),
+                                vec2(col.width() * 0.6, 1.2 * s),
+                            );
+                            ui.painter().rect_filled(m, 0.0, color.gamma_multiply(0.8));
+                        }
                     }
                     for (i, f) in Flag::ALL.into_iter().enumerate() {
                         if pe::flag(&bytes, st, f) {
@@ -595,18 +710,18 @@ impl App {
                 }
                 if input {
                     let rows = PITCHES as usize;
+                    let oct_now = g.octave;
+                    let semi = |row: usize| 12 * oct_now + (PITCHES as usize - 1 - row) as i32;
                     match press(ui, id("notes"), notes, rows, &mut g.upper_down) {
-                        Some(Press::Down(step, row)) => asks.push(Ask::Synth(Act::NoteDown {
+                        Some(Press::Down(step, row)) => asks.push(Ask::NoteDown {
                             step,
-                            pitch: PITCHES - 1 - row as u8,
-                        })),
-                        Some(Press::Held(Some((step, row)), _)) => {
-                            asks.push(Ask::Synth(Act::NoteMove {
-                                step,
-                                pitch: PITCHES - 1 - row as u8,
-                            }))
-                        }
-                        Some(Press::Release) => asks.push(Ask::Synth(Act::Release)),
+                            semi: semi(row),
+                        }),
+                        Some(Press::Held(Some((step, row)), _)) => asks.push(Ask::NoteMove {
+                            step,
+                            semi: semi(row),
+                        }),
+                        Some(Press::Release) => asks.push(Ask::NoteRelease),
                         _ => {}
                     }
                     let rows = Flag::ALL.len();
@@ -737,6 +852,21 @@ impl App {
             match (a, machine) {
                 (Ask::Synth(a), None) => self.editor_act(r, a),
                 (Ask::Drum(a), Some(m)) => self.drum_editor_act(m, a),
+                (Ask::NoteDown { step, semi }, None) => {
+                    let Some(link) = &self.link else {
+                        continue;
+                    };
+                    let b = link.pattern(r, self.panel.rows[r].pattern).to_vec();
+                    let erase = crate::big_editor::semi_of(&b, step) == Some(semi);
+                    self.reborn.rows[r].paint = Some(erase);
+                    self.big_note(r, step, semi, erase, false);
+                }
+                (Ask::NoteMove { step, semi }, None) => {
+                    if let Some(erase) = self.reborn.rows[r].paint {
+                        self.big_note(r, step, semi, erase, true);
+                    }
+                }
+                (Ask::NoteRelease, None) => self.reborn.rows[r].paint = None,
                 _ => {}
             }
         }
