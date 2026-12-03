@@ -169,6 +169,8 @@ pub struct App {
     pub(crate) remote_window: bool,
     /// The pattern library ([`crate::library`]; this fork's addition).
     pub lib: crate::library::State,
+    /// Generate > DJ Song... ([`crate::djsong`]; this fork's addition).
+    pub dj: crate::djsong::State,
     /// Edit > Full-Size Pattern Editor ([`crate::big_editor`]; this fork's addition).
     pub big_editor: crate::big_editor::BigEditor,
     /// The look the menu bar's ReBorn icon left, to go back to ([`App::toggle_reborn`]).
@@ -356,6 +358,7 @@ impl App {
             remote_failed: false,
             remote_window: false,
             lib: Default::default(),
+            dj: Default::default(),
             big_editor: Default::default(),
             before_reborn: None,
             editors: [
@@ -1620,6 +1623,7 @@ impl App {
         self.remote_window_ui(&ctx);
         self.library_tick(&ctx);
         self.library_window_ui(&ctx);
+        self.dj_window_ui(&ctx);
         self.about_ui(&ctx);
         self.key_help_ui(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
