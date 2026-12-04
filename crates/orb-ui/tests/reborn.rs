@@ -418,3 +418,29 @@ fn the_octave_arrows_move_the_303_roll() {
     // the other 303's roll did not move
     assert_eq!(h.app.reborn_octave(1), 0);
 }
+
+#[test]
+fn the_transpose_arrows_move_the_303_pattern_a_semitone() {
+    let mut h = Harness::new();
+    // B (pitch 11) at step 0 and the top C (12) at step 1, in the C2-C3 roll
+    h.click(h.spot(0, Spot::Note { step: 0, pitch: 11 }).center());
+    h.click(h.spot(0, Spot::Note { step: 1, pitch: 12 }).center());
+    let b = h.pattern(0);
+    assert_eq!(orb_ui::big_editor::semi_of(&b, 0), Some(11));
+    assert_eq!(orb_ui::big_editor::semi_of(&b, 1), Some(12));
+    h.click(h.spot(0, Spot::TransposeUp).center());
+    let b = h.pattern(0);
+    assert_eq!(orb_ui::big_editor::semi_of(&b, 0), Some(12));
+    assert_eq!(
+        orb_ui::big_editor::semi_of(&b, 1),
+        Some(13),
+        "the top C goes up to C# with Up, not round to the low C"
+    );
+    h.click(h.spot(0, Spot::TransposeDown).center());
+    h.click(h.spot(0, Spot::TransposeDown).center());
+    let b = h.pattern(0);
+    assert_eq!(orb_ui::big_editor::semi_of(&b, 0), Some(10));
+    assert_eq!(orb_ui::big_editor::semi_of(&b, 1), Some(11));
+    // the other 303 is untouched
+    assert_eq!(orb_ui::big_editor::semi_of(&h.pattern(1), 0), None);
+}
