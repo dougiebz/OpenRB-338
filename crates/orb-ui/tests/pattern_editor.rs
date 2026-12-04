@@ -14,7 +14,7 @@ use orb_ui::layout::{PANEL_H, PANEL_W};
 use orb_ui::link::{self, Link};
 use orb_ui::menu::{Cmd, MENU_H};
 use orb_ui::model::Panel;
-use orb_ui::pattern_editor::{self, Act, Flag, PITCHES, flag, length, note};
+use orb_ui::pattern_editor::{self, Act, Flag, flag, length, note};
 use orb_ui::settings::Settings;
 
 fn tables() -> Arc<Tables> {
@@ -515,17 +515,22 @@ fn shift_transpose_clear_copy_paste_and_their_undo() {
     h.undo();
     assert_eq!(h.bytes(), base);
 
-    // Transpose down: C wraps to the high C, the Up flag stays
+    // Transpose down (this fork: notes carry across octaves): C with Up (C3) goes to B, the
+    // plain B below it, not round to a C
     h.press("transpose_down");
     let b = h.bytes();
-    assert_eq!((note(&b, 0), note(&b, 1)), (Some(12), Some(1)));
-    assert!(flag(&b, 0, Flag::Up));
+    assert_eq!((note(&b, 0), note(&b, 1)), (Some(11), Some(1)));
+    assert!(!flag(&b, 0, Flag::Up));
+    assert!(!flag(&b, 0, Flag::Down));
     h.undo();
     assert_eq!(h.bytes(), base);
-    for _ in 0..PITCHES {
+    for _ in 0..12 {
         h.press("transpose_up");
     }
-    assert_eq!(h.bytes(), base, "13 steps up come around");
+    for _ in 0..12 {
+        h.press("transpose_down");
+    }
+    assert_eq!(h.bytes(), base, "an octave up and back down");
 
     // Copy; Clear keeps the length, the shuffle and the clipboard
     h.press("Copy");

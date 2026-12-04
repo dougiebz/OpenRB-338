@@ -142,20 +142,55 @@ pub fn shifted(bytes: &[u8], right: bool) -> Vec<u8> {
     frame::shifted(bytes, 6, right)
 }
 
-/// `bytes` with every step's pitch moved by one semitone, up or down, wrapping over the 13
-/// rows (12 up is 0, 0 down is 12). Pauses move too (their stored pitch); the Up and Down
-/// flags stay. A stored pitch above 12 (not one of the rows) is left alone.
+/// `bytes` with every step's pitch moved by one semitone, up or down, across the 303's whole
+/// range (this fork's change: upstream wrapped over the 13 rows, so C' up became C and the
+/// line left its key). A step's pitch is its note plus 12 for Up and minus 12 for Down, C1..C4
+/// (-12..=24); the moved pitch is written back as a note of 0..=12 with at most one of Up and
+/// Down, keeping the step's flag where the pitch still fits under it. A pitch that would leave
+/// C1..C4 moves an octave the other way instead, keeping its pitch class. A pause's stored pitch
+/// moves over the 13 rows as before, its flags untouched. A stored pitch above 12 (not one of
+/// the rows) is left alone.
 pub fn transposed(bytes: &[u8], up: bool) -> Vec<u8> {
+    const UP: usize = 3;
+    const DOWN: usize = 4;
     let mut b = bytes.to_vec();
     for s in 0..STEPS {
-        let n = &mut b[step_at(s) + NOTE];
-        if *n < PITCHES {
+        let at = step_at(s);
+        if b[at + NOTE] >= PITCHES {
+            continue;
+        }
+        if b[at + REST] != 0 {
+            // a pause: its unheard pitch moves over the 13 rows and its flags stay, so a
+            // transpose never lights Up or Down on a pause
+            let n = &mut b[at + NOTE];
             *n = if up {
                 (*n + 1) % PITCHES
             } else {
                 (*n + PITCHES - 1) % PITCHES
             };
+            continue;
         }
+        let flags = i32::from(b[at + UP] != 0) - i32::from(b[at + DOWN] != 0);
+        let mut p = i32::from(b[at + NOTE]) + 12 * flags + if up { 1 } else { -1 };
+        if p > 24 {
+            p -= 12;
+        } else if p < -12 {
+            p += 12;
+        }
+        // keep the step's octave flag when the moved pitch still fits under it, so the user's
+        // choice of C with Up or plain C' stays and twelve steps up and back return the bytes
+        let mut f = flags;
+        let mut note = p - 12 * f;
+        if note > 12 {
+            f += 1;
+            note -= 12;
+        } else if note < 0 {
+            f -= 1;
+            note += 12;
+        }
+        b[at + NOTE] = note as u8;
+        b[at + UP] = u8::from(f > 0);
+        b[at + DOWN] = u8::from(f < 0);
     }
     b
 }
@@ -951,22 +986,63 @@ mod tests {
     }
 
     #[test]
-    fn transpose_wraps_over_13_rows_and_keeps_up_and_down() {
-        let b = with_flag(&with_note(&empty(), 0, 12), 0, Flag::Up, true);
-        let b = with_note(&b, 1, 0);
+    fn transpose_carries_into_the_next_octave() {
+        // the pitch a step plays: note + 12 Up - 12 Down
+        fn pitch(b: &[u8], s: usize) -> i32 {
+            i32::from(b[step_at(s) + NOTE]) + 12 * i32::from(flag(b, s, Flag::Up))
+                - 12 * i32::from(flag(b, s, Flag::Down))
+        }
+        let b = with_note(&empty(), 0, 12); // C' plain
+        let b = with_note(&b, 1, 0); // C
+        let b = with_flag(&with_note(&b, 3, 5), 3, Flag::Up, true); // F with Up
         let up = transposed(&b, true);
-        assert_eq!(note(&up, 0), Some(0), "12 up is 0");
-        assert_eq!(note(&up, 1), Some(1));
-        assert!(flag(&up, 0, Flag::Up));
+        assert_eq!(pitch(&up, 0), 13, "C' up is C#' (C# with Up), not C");
+        assert_eq!((note(&up, 0), flag(&up, 0, Flag::Up)), (Some(1), true));
+        assert_eq!(pitch(&up, 1), 1);
+        assert_eq!(pitch(&up, 3), 18);
         let dn = transposed(&b, false);
-        assert_eq!(note(&dn, 0), Some(11));
-        assert_eq!(note(&dn, 1), Some(12), "0 down is 12");
+        assert_eq!(pitch(&dn, 0), 11);
+        assert_eq!(pitch(&dn, 1), -1, "C down is B with Down, not C'");
+        assert_eq!((note(&dn, 1), flag(&dn, 1, Flag::Down)), (Some(11), true));
+        // every pitch class moves by exactly one, both ways, over a full range of steps
+        for p in -12..=24 {
+            let (n, u, d) = match p {
+                -12..=-1 => (p + 12, true, false),
+                0..=12 => (p, false, false),
+                _ => (p - 12, true, false),
+            };
+            let (u, d) = if p < 0 { (false, true) } else { (u, d) };
+            let s = with_flag(
+                &with_flag(&with_note(&empty(), 0, n as u8), 0, Flag::Up, u),
+                0,
+                Flag::Down,
+                d,
+            );
+            for (dir, step) in [(true, 1), (false, -1)] {
+                let q = pitch(&transposed(&s, dir), 0);
+                assert_eq!((q - p - step).rem_euclid(12), 0, "pitch class of {p}");
+                assert!((-12..=24).contains(&q), "{p} stays in C1..C4");
+            }
+        }
+        // the ends fold back an octave: C4 up is C#3, C1 down is B1
+        let top = with_flag(&with_note(&empty(), 0, 12), 0, Flag::Up, true);
+        assert_eq!(pitch(&transposed(&top, true), 0), 13);
+        let low = with_flag(&with_note(&empty(), 0, 0), 0, Flag::Down, true);
+        assert_eq!(pitch(&transposed(&low, false), 0), -1);
         // a pause's pitch moves too, unseen; a pitch above 12 stays
         assert_eq!(up[step_at(2) + NOTE], 1);
         let mut odd = empty();
         odd[step_at(5) + NOTE] = 20;
         assert_eq!(transposed(&odd, true)[step_at(5) + NOTE], 20);
-        assert_eq!(transposed(&transposed(&b, true), false), b);
+        // up then down plays the same pitches (a plain C' may come back as C with Up: the same
+        // note)
+        let back = transposed(&transposed(&b, true), false);
+        for s in 0..STEPS {
+            assert_eq!(note(&back, s).is_some(), note(&b, s).is_some());
+            if note(&b, s).is_some() {
+                assert_eq!(pitch(&back, s), pitch(&b, s), "step {s}");
+            }
+        }
     }
 
     #[test]

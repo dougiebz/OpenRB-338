@@ -73,6 +73,9 @@ pub enum Spot {
     /// This fork's octave arrows of a 303's roll.
     OctaveDown,
     OctaveUp,
+    /// This fork's transpose arrows of a 303's pattern (a semitone down or up).
+    TransposeDown,
+    TransposeUp,
     /// The 909's entry switch.
     Entry(Entry),
 }
@@ -545,6 +548,29 @@ impl App {
             }
             if varrow(ui, id("oct+"), ou, true, input && oct < 1) {
                 g.octave = oct + 1;
+            }
+            // this fork's transpose arrows, left of OCT: TRN [v] [^] (a semitone each, the
+            // notes carry into the next octave: pattern_editor::transposed)
+            let tu = Rect::from_center_size(
+                pos2(od.left() - 26.0 * s - ow / 2.0, cy),
+                vec2(ow, HEAD_H * s),
+            );
+            let td = Rect::from_center_size(pos2(tu.left() - ow / 2.0, cy), vec2(ow, HEAD_H * s));
+            text(
+                ui,
+                pos2(td.left() - 2.0 * s, cy),
+                egui::Align2::RIGHT_CENTER,
+                "TRN",
+                t * 0.8,
+                PRINT,
+            );
+            g.buttons.push((Spot::TransposeDown, td));
+            g.buttons.push((Spot::TransposeUp, tu));
+            if varrow(ui, id("trn-"), td, false, input) {
+                asks.push(Ask::Synth(Act::Transpose { up: false }));
+            }
+            if varrow(ui, id("trn+"), tu, true, input) {
+                asks.push(Ask::Synth(Act::Transpose { up: true }));
             }
         }
         // the 909's entry switch, left of the length

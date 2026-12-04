@@ -5,8 +5,8 @@
 //! - A drum row (808 or 909, AC included): Generate this row in the Generate menu's style, Clear
 //!   it, Fill it (every step, every 2nd, every 4th, the offbeats), Shift it left or right; on the
 //!   909 also a flam on the clicked step.
-//! - A 303's piano roll or flag row: Clear that flag row (Up, Down, Accent, Slide), Randomize 303
-//!   Pattern.
+//! - A 303's piano roll or flag row: Clear that flag row (Up, Down, Accent, Slide), Transpose Up
+//!   and Down (a semitone), Randomize 303 Pattern.
 //! - Every grid: Generate Pattern (the style), Copy, Paste and Clear Pattern.
 //!
 //! The menu returns a [`RowCmd`]; [`App::row_cmd`] runs it on the row's pattern with one write
@@ -42,6 +42,8 @@ pub enum RowCmd {
     GenStep(bool),
     /// Clear a 303 flag row on every step.
     ClearFlag(Flag),
+    /// A 303 pattern a semitone down (false) or up (true).
+    Transpose(bool),
     /// A drum row: a new row in the Generate menu's style, the rest of the pattern kept.
     GenerateLane(usize),
     ClearLane(usize),
@@ -195,6 +197,8 @@ pub fn menu(ui: &mut Ui, t: Target, info: &MenuInfo, out: &mut Option<RowCmd>) {
                 );
                 item(ui, "Clear Slide Row".into(), RowCmd::ClearFlag(Flag::Slide));
             }
+            item(ui, "Transpose Up".into(), RowCmd::Transpose(true));
+            item(ui, "Transpose Down".into(), RowCmd::Transpose(false));
             item(ui, "Randomize 303 Pattern".into(), RowCmd::Randomize303);
         }
     }
@@ -396,6 +400,10 @@ impl App {
                 return;
             }
             RowCmd::ClearFlag(f) if r < 2 => (flag_cleared(&b, f), "Clear Row"),
+            RowCmd::Transpose(up) if r < 2 => (
+                crate::pattern_editor::transposed(&b, up),
+                "Transpose Pattern",
+            ),
             RowCmd::GenerateLane(column) if r >= 2 => {
                 let src = crate::stylegen::gen_drums(style, tr909, b[0] != 0, &mut self.rng);
                 (lane_from(&b, &src, tr909, column), "Generate Row")
