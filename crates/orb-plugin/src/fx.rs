@@ -653,6 +653,10 @@ impl FxCore {
             start: self.frame,
             t: *t,
         };
+        // this fork's: the PCF's output below f32's smallest normal (about 1.2e-38, far below
+        // hearing) goes out as 0, so the host gets no subnormal values (clap-validator's
+        // process-sleep tests); the engine's own values, and orb render, are unchanged
+        let flush = self.effect() == Effect::Pcf;
         for (a, b) in l.iter_mut().zip(r.iter_mut()) {
             let x = [*a, *b];
             let y = match self.conv.take() {
@@ -681,11 +685,17 @@ impl FxCore {
                     y
                 }
             };
+            let y = if flush { y.map(flush_subnormal) } else { y };
             *a = y[0];
             *b = y[1];
             self.frame += 1;
         }
     }
+}
+
+/// `v`, or 0 when it is subnormal (this fork's PCF output, [`FxCore::process`]).
+fn flush_subnormal(v: f32) -> f32 {
+    if v.abs() < f32::MIN_POSITIVE { 0.0 } else { v }
 }
 
 /// An effect plugin's identity: the effect and its VST3 class id.
