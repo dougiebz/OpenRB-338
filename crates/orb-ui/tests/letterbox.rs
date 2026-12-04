@@ -100,3 +100,37 @@ fn reborn_from_the_menu_bar_icon_widens_the_window_at_the_same_scale() {
     let size = orb_ui::skin::reborn::SIZE;
     assert_eq!(asked, vec![Vec2::new(size.x, size.y + MENU_H).round()]);
 }
+
+#[test]
+fn a_second_resize_to_the_same_scale_is_snapped_again() {
+    // widened, snapped back, then widened again by dragging only the side: the scale (the
+    // height's) is the same, so the size wanted is the one asked for before; it is asked again
+    let mut h = Harness::new(Vec2::new(2.0 * PANEL_W, PANEL_H + MENU_H));
+    let fit = Vec2::new(PANEL_W, PANEL_H + MENU_H).round();
+    let mut asked = Vec::new();
+    for _ in 0..10 {
+        asked.extend(inner_sizes(&h.frame(0.1)));
+    }
+    assert_eq!(asked, vec![fit]);
+    h.size = fit;
+    for _ in 0..10 {
+        assert!(inner_sizes(&h.frame(0.1)).is_empty());
+    }
+    h.size = Vec2::new(1.5 * PANEL_W, PANEL_H + MENU_H);
+    let mut asked = Vec::new();
+    for _ in 0..10 {
+        asked.extend(inner_sizes(&h.frame(0.1)));
+    }
+    assert_eq!(asked, vec![fit], "the second widening snaps back too");
+}
+
+#[test]
+fn a_window_the_system_will_not_resize_is_not_asked_over_and_over() {
+    // the window stays wide whatever is asked (a size the screen or the system refuses)
+    let mut h = Harness::new(Vec2::new(2.0 * PANEL_W, PANEL_H + MENU_H));
+    let mut asked = Vec::new();
+    for _ in 0..30 {
+        asked.extend(inner_sizes(&h.frame(0.1)));
+    }
+    assert_eq!(asked.len(), 1);
+}

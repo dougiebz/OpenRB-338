@@ -297,7 +297,10 @@ pub struct App {
     pub(crate) theme_scale: Option<f32>,
     /// The panel's scale (points per panel unit) of the last frame.
     pub(crate) last_view_scale: Option<f32>,
-    pub(crate) fit_asked: Option<Vec2>,
+    /// The size last asked for and the window's size when it was asked: asked again only
+    /// when the window has changed since, so a second resize to the same scale snaps too
+    /// and a window the system will not resize is not asked over and over.
+    pub(crate) fit_asked: Option<(Vec2, Vec2)>,
     /// The frames `show` has drawn.
     pub(crate) shown: u64,
     /// The plugin, when this is a plugin's editor (`App::embedded`, task-201).
@@ -2186,10 +2189,16 @@ impl App {
         }
         let want = (panel * scale + Vec2::new(0.0, menu)).round();
         let have = Vec2::new(avail.width(), avail.height() + menu);
-        if (want - have).abs().max_elem() < 2.0 || self.fit_asked == Some(want) {
+        if (want - have).abs().max_elem() < 2.0 {
             return;
         }
-        self.fit_asked = Some(want);
+        if let Some((w, h)) = self.fit_asked
+            && w == want
+            && (h - have).abs().max_elem() < 1.0
+        {
+            return;
+        }
+        self.fit_asked = Some((want, have));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
     }
 
