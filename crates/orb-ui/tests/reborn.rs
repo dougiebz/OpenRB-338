@@ -369,12 +369,18 @@ fn the_menu_bar_icon_opens_and_closes_reborn() {
     egui_extras::install_image_loaders(&ctx);
     let mut app = App::new(Panel::new(), None);
     app.settings = Settings::load_from(&file);
+    // the drawer opens on the look it is in: Modern's panel with Modern, Photo's with Photo
     app.command(Cmd::SetTheme(Theme::Modern));
     app.command(Cmd::ToggleReborn);
-    assert_eq!(app.theme(), Theme::Reborn);
-    assert_eq!(Settings::load_from(&file).theme, Theme::Reborn);
+    assert_eq!(app.theme(), Theme::RebornModern);
+    assert_eq!(Settings::load_from(&file).theme, Theme::RebornModern);
     app.command(Cmd::ToggleReborn);
     assert_eq!(app.theme(), Theme::Modern, "back to the look it left");
+    app.command(Cmd::SetTheme(Theme::Photo));
+    app.command(Cmd::ToggleReborn);
+    assert_eq!(app.theme(), Theme::Reborn);
+    app.command(Cmd::ToggleReborn);
+    assert_eq!(app.theme(), Theme::Photo);
     // with nothing to go back to: Photo
     let mut app = App::new(Panel::new(), None);
     app.settings = Settings::load_from(&file);

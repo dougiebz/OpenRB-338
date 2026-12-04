@@ -187,7 +187,7 @@ fn all_four_rows_from_the_library_share_one_key() {
     assert!(h.app.gen_history[0].position().is_some());
 }
 
-/// Generate > DJ Song...: the song replaces the open one (Untitled, modified), in song mode,
+/// Generate > DJ Mix...: the song replaces the open one (Untitled, modified), in song mode,
 /// its tracks loaded, the 909's first pattern the bass drum alone; from the library and from
 /// the generator.
 #[test]
@@ -215,16 +215,20 @@ fn a_dj_song_opens_in_song_mode() {
         let link = h.app.link.as_ref().unwrap();
         assert!(!link.loaded_tracks()[4].is_empty(), "the 909's track");
         let kick = link.pattern(3, 0);
-        let bd = (0..16).any(|s| kick[2 + 12 * s + 1] != 0);
-        let others = (0..16).any(|s| (2..12).any(|j| kick[2 + 12 * s + j] != 0));
-        assert!(bd && !others, "A1 is the bass drum alone");
+        // A1 is the intro's lock: a bass drum on every beat, a clap on 2 and 4, nothing else
+        let hits =
+            |j: usize| -> Vec<usize> { (0..16).filter(|&s| kick[2 + 12 * s + j] != 0).collect() };
+        assert_eq!(hits(1), vec![0, 4, 8, 12], "A1's bass drum on every beat");
+        assert_eq!(hits(7), vec![4, 12], "A1's clap on 2 and 4");
+        let others = (0..16).any(|s| (2..12).any(|j| j != 7 && kick[2 + 12 * s + j] != 0));
+        assert!(!others, "A1 has nothing else");
         assert!(orb_ui::link::is_empty_pattern(0, link.pattern(0, 31)));
         let status = h.app.status.clone().unwrap_or_default();
-        assert!(status.starts_with("DJ Song:"), "{status}");
+        assert!(status.starts_with("DJ Mix:"), "{status}");
     }
 }
 
-/// A DJ song from a real library, saved for listening: `ORB_LIB_DIR` (a folder holding
+/// A DJ mix from a real library, saved for listening: `ORB_LIB_DIR` (a folder holding
 /// `library.json` and `library.bin`), `ORB_DJ_OUT` (the .rbs to write), `ORB_DJ_TEMPO` (BPM).
 #[test]
 #[ignore]

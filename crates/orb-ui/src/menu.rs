@@ -78,7 +78,7 @@ pub enum Then {
     New,
     /// Close the window.
     Quit,
-    /// Open the DJ song just made ([`crate::djsong`]; this fork's).
+    /// Open the DJ mix just made ([`crate::djsong`]; this fork's).
     DjSong,
 }
 
@@ -183,7 +183,7 @@ pub enum Cmd {
     LibraryPattern,
     /// Generate > Library: All Four Rows ([`App::library_rows`]; this fork's).
     LibraryRows,
-    /// Generate > DJ Song... ([`crate::djsong`]; this fork's).
+    /// Generate > DJ Mix... ([`crate::djsong`]; this fork's).
     DjSong,
     /// The menu bar's ReBorn icon ([`App::toggle_reborn`]; this fork's addition).
     ToggleReborn,
@@ -678,7 +678,7 @@ impl App {
         self.action(|s| s.adopt_as(Some(path.to_path_buf()), opened, None));
     }
 
-    /// Opens `opened` as an Untitled song (this fork's DJ song generator).
+    /// Opens `opened` as an Untitled song (this fork's DJ mix generator).
     pub(crate) fn adopt_untitled(&mut self, opened: session::Opened) {
         self.action(|s| s.adopt_as(None, opened, None));
     }
@@ -2182,7 +2182,7 @@ impl App {
             Then::Open(_) | Then::Demo(_) => "before opening another song",
             Then::New => "before starting a new song",
             Then::Quit => "before closing",
-            Then::DjSong => "before opening the DJ song",
+            Then::DjSong => "before opening the DJ mix",
         };
         let frame = Frame::new()
             .fill(SLATE_DARK)
@@ -2307,6 +2307,9 @@ impl App {
                         let _panic_w = self.panic_button(ui, &mut cmd);
                         // this fork's: the ReBorn editors' open/close icon, left of Panic
                         let _panic_w = _panic_w + self.reborn_toggle(ui, &mut cmd, _panic_w);
+                        // this fork's: the generators' controls in the bar's free middle
+                        #[cfg(not(target_arch = "wasm32"))]
+                        self.gen_bar(ui, &mut cmd, _menus_end, _panic_w);
                         #[cfg(target_arch = "wasm32")]
                         self.radio_indicator(ui, &mut cmd, _menus_end, _panic_w);
                     });
@@ -2374,7 +2377,7 @@ impl App {
     /// sidebar toggle). Returns the width it takes.
     fn reborn_toggle(&mut self, ui: &mut Ui, cmd: &mut Option<Cmd>, reserve: f32) -> f32 {
         let row = ui.max_rect();
-        let on = self.theme() == crate::settings::Theme::Reborn;
+        let on = self.theme().is_reborn();
         let h = (row.height() - 4.0).max(14.0);
         let w = h + 6.0;
         let rect = egui::Rect::from_center_size(
@@ -2424,6 +2427,141 @@ impl App {
             *cmd = Some(Cmd::ToggleReborn);
         }
         w + ui.spacing().item_spacing.x
+    }
+
+    /// This fork's generator controls in the menu bar, between the menus' end (`menus_end`)
+    /// and the icons at its right (`reserve` points from the right edge): the style, Pattern
+    /// (the focused row), All 4 (Generate All Four Rows), back and forward in the focused row's
+    /// generator history, Library (a matching library pattern for the focused row), Library 4
+    /// (all four rows from the library, one key) and DJ Mix. Each is the Generate menu's item;
+    /// as many as fit are shown, from the left, so a narrow window keeps the style and Pattern.
+    fn gen_bar(&mut self, ui: &mut Ui, cmd: &mut Option<Cmd>, menus_end: f32, reserve: f32) {
+        let row = ui.max_rect();
+        let left = menus_end + 14.0;
+        let right = row.right() - reserve - 6.0;
+        if right - left < 60.0 {
+            return;
+        }
+        let song = self.link.is_some();
+        let styles = crate::stylegen::styles();
+        let style = styles[self.gen_style].name.clone();
+        let target = self.focused_editor().unwrap_or(self.panel.focus).min(3);
+        let h = &self.gen_history[target];
+        let (back, fwd) = (h.can_back(), h.can_forward());
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let color = ui.visuals().text_color();
+        let pad = 2.0 * ui.spacing().button_padding.x;
+        let gap = ui.spacing().item_spacing.x;
+        let painter = ui.painter().clone();
+        let width = |t: &str| {
+            painter
+                .layout_no_wrap(t.into(), font.clone(), color)
+                .size()
+                .x
+                + pad
+                + gap
+        };
+        let combo_w = styles
+            .iter()
+            .map(|s| width(&s.name))
+            .fold(0.0_f32, f32::max)
+            .max(80.0)
+            + 18.0;
+        let rect =
+            egui::Rect::from_min_max(egui::pos2(left, row.top()), egui::pos2(right, row.bottom()));
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), |ui| {
+            ui.set_clip_rect(rect);
+            let mut room = rect.width();
+            let mut fits = |w: f32| {
+                let ok = w <= room;
+                if ok {
+                    room -= w;
+                }
+                ok
+            };
+            if !fits(combo_w) {
+                return;
+            }
+            ui.add_enabled_ui(song, |ui| {
+                egui::ComboBox::from_id_salt("orb gen style")
+                    .selected_text(&style)
+                    .width(combo_w - gap - 18.0)
+                    .height(f32::INFINITY)
+                    .show_ui(ui, |ui| {
+                        for (i, s) in styles.iter().enumerate() {
+                            let text = if s.thin {
+                                format!("{} (few songs)", s.name)
+                            } else {
+                                s.name.clone()
+                            };
+                            if ui.selectable_label(self.gen_style == i, text).clicked() {
+                                *cmd = Some(Cmd::GenStyle(i));
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("The generators' style");
+            });
+            let buttons: [(&str, bool, Cmd, &str); 7] = [
+                (
+                    "Pattern",
+                    song,
+                    Cmd::GeneratePattern,
+                    "Generate a pattern in this style for the focused row",
+                ),
+                (
+                    "All 4",
+                    song,
+                    Cmd::GenerateRows,
+                    "Generate All Four Rows: both 303s, the 808 and the 909, with tempo, shuffle \
+                     and 303 knobs",
+                ),
+                (
+                    "<",
+                    song && back,
+                    Cmd::GenStep(false),
+                    "The focused row's previous generated pattern",
+                ),
+                (
+                    ">",
+                    song && fwd,
+                    Cmd::GenStep(true),
+                    "The focused row's next generated pattern",
+                ),
+                (
+                    "Library",
+                    song,
+                    Cmd::LibraryPattern,
+                    "A library pattern for the focused row, from songs near this tempo, in the \
+                     other 303's key",
+                ),
+                (
+                    "Library 4",
+                    song,
+                    Cmd::LibraryRows,
+                    "All four rows from the library: songs near this tempo, both 303s in one key",
+                ),
+                (
+                    "DJ Mix",
+                    song,
+                    Cmd::DjSong,
+                    "A whole song for DJ mixes (Generate > DJ Mix...)",
+                ),
+            ];
+            for (text, on, c, tip) in buttons {
+                if !fits(width(text)) {
+                    break;
+                }
+                if ui
+                    .add_enabled(on, egui::Button::new(text))
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    *cmd = Some(c);
+                }
+            }
+        });
     }
 
     /// While radio mode is on (the web page, task-338): at the right end of the menu bar,
@@ -2676,9 +2814,10 @@ impl App {
                 *cmd = Some(Cmd::LibraryRows);
             }
             ui.separator();
-            let r = item_if(ui, song, "DJ Song...", None).on_hover_text(
-                "A whole song for DJ mixes: drums build up, the 303s fade in, breaks, a \
-                 breakdown, and an outro that ends on drums without the bass drum.",
+            let r = item_if(ui, song, "DJ Mix...", None).on_hover_text(
+                "A whole song for DJ mixes: an intro and an outro of kick on every beat and \
+                 clap on 2 and 4 to beat-match on, drums that build up, the 303s fading in, \
+                 breaks and a breakdown.",
             );
             if r.clicked() {
                 *cmd = Some(Cmd::DjSong);
@@ -2742,26 +2881,37 @@ impl App {
         // editor (this fork's, `plugin_theme`)
         ui.menu_button("View", |ui| {
             // radio items directly in View, no submenu (the user's review, 2026-11-21)
+            // the panel's looks, then this fork's ReBorn drawer, open on Modern or Photo (a look
+            // picked while the drawer is open keeps it open; Classic closes it)
             let themes: &[(&str, Theme)] = if plugin {
-                &[
-                    ("Modern", Theme::Modern),
-                    ("Photo", Theme::Photo),
-                    ("ReBorn", Theme::Reborn),
-                ]
+                &[("Modern", Theme::Modern), ("Photo", Theme::Photo)]
             } else {
                 &[
                     ("Classic", Theme::Classic),
                     ("Modern", Theme::Modern),
                     ("Photo", Theme::Photo),
-                    ("ReBorn", Theme::Reborn),
                 ]
             };
             let now = self.theme();
             for &(text, t) in themes {
-                if ui.radio(now == t, text).clicked() {
+                if ui.radio(now.base() == t, text).clicked() {
+                    let t = if now.is_reborn() && t != Theme::Classic {
+                        t.with_reborn()
+                    } else {
+                        t
+                    };
                     *cmd = Some(Cmd::SetTheme(t));
                     ui.close();
                 }
+            }
+            ui.separator();
+            if ui.radio(now.is_reborn(), "ReBorn").clicked() {
+                *cmd = Some(Cmd::SetTheme(if now.is_reborn() {
+                    now.base()
+                } else {
+                    now.with_reborn()
+                }));
+                ui.close();
             }
         });
         ui.menu_button("Mods", |ui| {

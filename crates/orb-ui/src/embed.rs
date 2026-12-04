@@ -667,7 +667,7 @@ impl App {
     pub(crate) fn plugin_refit(&mut self, ui: &Ui) {
         let to = self.skin().layout().size;
         let win = ui.ctx().content_rect();
-        let reborn = self.theme() == crate::settings::Theme::Reborn;
+        let reborn = self.theme().is_reborn();
         if let Some(p) = &mut self.plugin
             && !p.fitted
         {
@@ -726,7 +726,7 @@ impl App {
             };
             let (x, y, w, h) = PLUGIN_LOGO;
             // this fork's ReBorn panel is cut at x 456, through the logo: it moves left of the cut
-            let x = if self.theme() == crate::settings::Theme::Reborn {
+            let x = if self.theme().is_reborn() {
                 x - PLUGIN_LOGO_REBORN_SHIFT
             } else {
                 x
