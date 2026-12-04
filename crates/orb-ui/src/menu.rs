@@ -183,6 +183,9 @@ pub enum Cmd {
     LibraryPattern,
     /// Generate > Library: All Four Rows ([`App::library_rows`]; this fork's).
     LibraryRows,
+    /// Generate > Library Sound (pattern's song) (false) or Random Library Sound (true) for the
+    /// focused row (this fork's).
+    LibrarySound(bool),
     /// Generate > DJ Mix... ([`crate::djsong`]; this fork's).
     DjSong,
     /// The menu bar's ReBorn icon ([`App::toggle_reborn`]; this fork's addition).
@@ -1511,6 +1514,16 @@ impl App {
                 }
             }
             Cmd::LibraryRows => self.library_rows(),
+            Cmd::LibrarySound(random) => {
+                if let Some((r, p)) = self.pattern_target() {
+                    let c = if random {
+                        crate::library::LibCmd::RandomSound
+                    } else {
+                        crate::library::LibCmd::PatternSound
+                    };
+                    self.library_cmd(r, p, c);
+                }
+            }
             Cmd::DjSong => self.dj.window = true,
             Cmd::BigEditor => self.open_big_editor(),
             Cmd::InitLoop => self.init_from_pattern(false),
@@ -2780,7 +2793,12 @@ impl App {
         ui.menu_button("Generate", |ui| {
             let song = self.link.is_some();
             let style = &crate::stylegen::styles()[self.gen_style];
-            let r = item_if(ui, song, &format!("Generate Pattern ({})", style.name), None);
+            let r = item_if(
+                ui,
+                song,
+                &format!("Generate Pattern ({})", style.name),
+                key(&shortcuts::GENERATE_PATTERN),
+            );
             let r = r.on_hover_text("A new pattern for the focused row or pattern editor.");
             if r.clicked() {
                 *cmd = Some(Cmd::GeneratePattern);
@@ -2798,20 +2816,49 @@ impl App {
                 *cmd = Some(Cmd::GenerateRows);
             }
             // this fork's pattern library: patterns users made, by tempo and key
-            let r = item_if(ui, song, "Library Pattern (matching)", None).on_hover_text(
+            let r = item_if(
+                ui,
+                song,
+                "Library Pattern (matching)",
+                key(&shortcuts::LIBRARY_PATTERN),
+            )
+            .on_hover_text(
                 "A pattern from the library for the focused row: from songs near this tempo; \
                  a 303's in the key the other 303 plays.",
             );
             if r.clicked() {
                 *cmd = Some(Cmd::LibraryPattern);
             }
-            let r = item_if(ui, song, "Library: All Four Rows (same key, close tempo)", None)
-                .on_hover_text(
+            let r = item_if(
+                ui,
+                song,
+                "Library: All Four Rows (same key, close tempo)",
+                key(&shortcuts::LIBRARY_ROWS),
+            )
+            .on_hover_text(
                     "Patterns from the library for all four rows, from songs near this tempo, \
                      both 303s in one key.",
                 );
             if r.clicked() {
                 *cmd = Some(Cmd::LibraryRows);
+            }
+            let r = item_if(
+                ui,
+                song,
+                "Library Sound (the pattern's song)",
+                key(&shortcuts::LIBRARY_SOUND),
+            )
+            .on_hover_text(
+                "The focused row's sound (knobs) as it was in the song its last library pattern \
+                 came from.",
+            );
+            if r.clicked() {
+                *cmd = Some(Cmd::LibrarySound(false));
+            }
+            let r = item_if(ui, song, "Random Library Sound", key(&shortcuts::RANDOM_SOUND))
+                .on_hover_text("A sound (knobs) for the focused row from any song in the library.");
+            if r.clicked() {
+                *cmd = Some(Cmd::LibrarySound(true));
             }
             ui.separator();
             let r = item_if(ui, song, "DJ Mix...", None).on_hover_text(
@@ -2830,10 +2877,16 @@ impl App {
                 Some((n, of)) => format!("Previous Generated ({n} of {of})"),
                 None => "Previous Generated".into(),
             };
-            if item_if(ui, song && h.can_back(), &text, None).clicked() {
+            if item_if(ui, song && h.can_back(), &text, key(&shortcuts::GEN_PREVIOUS)).clicked() {
                 *cmd = Some(Cmd::GenStep(false));
             }
-            if item_if(ui, song && h.can_forward(), "Next Generated", None).clicked() {
+            let next = item_if(
+                ui,
+                song && h.can_forward(),
+                "Next Generated",
+                key(&shortcuts::GEN_NEXT),
+            );
+            if next.clicked() {
                 *cmd = Some(Cmd::GenStep(true));
             }
             ui.separator();

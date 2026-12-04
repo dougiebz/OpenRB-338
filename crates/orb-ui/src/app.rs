@@ -2229,6 +2229,21 @@ impl App {
         if shortcuts::consume(ui, &shortcuts::GENERATE_ROWS) {
             self.command(Cmd::GenerateRows);
         }
+        // this fork's generator and library keys
+        let more = [
+            (&shortcuts::GENERATE_PATTERN, Cmd::GeneratePattern),
+            (&shortcuts::GEN_PREVIOUS, Cmd::GenStep(false)),
+            (&shortcuts::GEN_NEXT, Cmd::GenStep(true)),
+            (&shortcuts::LIBRARY_ROWS, Cmd::LibraryRows),
+            (&shortcuts::LIBRARY_PATTERN, Cmd::LibraryPattern),
+            (&shortcuts::RANDOM_SOUND, Cmd::LibrarySound(true)),
+            (&shortcuts::LIBRARY_SOUND, Cmd::LibrarySound(false)),
+        ];
+        for (sc, c) in more {
+            if shortcuts::consume(ui, sc) {
+                self.command(c);
+            }
+        }
         for c in 0..4 {
             if shortcuts::consume(ui, &shortcuts::SOLO[c]) {
                 self.solo(c);

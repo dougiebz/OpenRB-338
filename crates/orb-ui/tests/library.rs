@@ -274,3 +274,35 @@ fn write_a_dj_song() {
     bare.tr909.params[1] = orb_ui::djsong::SILENT;
     std::fs::write(out.with_extension("no_drums.rbs"), bare.write().unwrap()).unwrap();
 }
+
+/// This fork's library keys: Ctrl/Cmd+K puts a matching library pattern on the focused row,
+/// Ctrl/Cmd+J then its song's sound.
+#[test]
+fn the_library_keys_take_a_pattern_and_its_sound() {
+    let mut h = Harness::new();
+    let lib = library::scan(Some(&songs_dir()), None, &Progress::default());
+    library::write(
+        &library::folder(h.app.settings.file.as_ref().unwrap()),
+        &lib,
+    )
+    .unwrap();
+    h.app.panel.focus = 2;
+    let key = |k: egui::Key, pressed| Event::Key {
+        key: k,
+        physical_key: Some(k),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    h.frame(vec![key(egui::Key::K, true)]);
+    h.frame(vec![key(egui::Key::K, false)]);
+    let status = h.app.status.clone().unwrap_or_default();
+    assert!(status.starts_with("808: library pattern"), "{status}");
+    let i = h.app.lib.pos[2].expect("a library pattern on the 808");
+    h.frame(vec![key(egui::Key::J, true)]);
+    h.frame(vec![key(egui::Key::J, false)]);
+    let status = h.app.status.clone().unwrap_or_default();
+    if lib.patch_of_pattern(1, i).is_some() {
+        assert!(status.starts_with("808: library sound"), "{status}");
+    }
+}
