@@ -525,6 +525,85 @@ s.dev["delay"].update(mode=0, steps=2, feedback=50)
 s.dev["pcf"].update(mode=1, amount=90)
 
 
+# ---------------------------------------------------------------- pattern lengths 0 and above 16
+# (task-337, docs/original_bugs.md OB-27): the step functions bound neither the length nor the step.
+
+
+def set_len(s, kind, idx, n):
+    (s.pat303[0] if kind == "tb303" else s.patdrum[kind])[idx]["length"] = n
+
+
+s = add(Song("patlen0_303", "TB-303 #1 line on A1, then A2 (another line) of length 0 selected at bar 2: the "
+             "step function's div by zero (0x10025423) faults every render call from there (OB-27), so the "
+             "export repeats its last written chunk (OB-8)."))
+src303(s)
+plain303(s, idx=1, notes=NOTES3)
+set_len(s, "tb303", 1, 0)
+s.ev("tb303_1", B32, "pattern", 1)
+s = add(Song("patlen0_808_off", "TB-303 #1 line, and the 808 off with its A1 of length 0: the div (0x10027713) "
+             "comes before the enable check, so every render call faults from the first step: all zeros."))
+src303(s)
+s.drum["tr808"]["enabled"] = 0
+s.pdrum("tr808", ["bass"], HITS)
+set_len(s, "tr808", 0, 0)
+s = add(Song("patlen0_909", "TB-303 #1 line and 909 hits on A1, then the 909's A2 of length 0 selected at bar "
+             "2: the div (0x1002AB49) faults every render call from there."))
+src303(s)
+s.pdrum("tr909", ["bass", "closed_hihat"], HITS)
+s.pdrum("tr909", ["snare"], HITS, idx=1)
+set_len(s, "tr909", 1, 0)
+s.ev("tr909", B32, "pattern", 1)
+
+s = add(Song("patlen20_303", "TB-303 #1 A1 of length 20: steps 16..19 read A2's header and its steps 0..3 "
+             "shifted by two bytes (A2: a line with slides and accents)."))
+src303(s)
+set_len(s, "tb303", 0, 20)
+plain303(s, idx=1, notes=NOTES2, accents=(0, 2), slides=(1, 2))
+s = add(Song("patlen20_808", "TR-808 A1 of length 20 (bass and closed hihat on 0,4,8,12): steps 16..19 read "
+             "A2's header (step 16: AC = A2's shuffle flag, bass = its length 16) and its steps 0..3."))
+s.pdrum("tr808", ["bass", "closed_hihat"], HITS)
+set_len(s, "tr808", 0, 20)
+s.pdrum_cells("tr808", [(0, "snare", 1), (0, "accent", 1), (1, "clap", 1), (2, "cow_bell", 1),
+                        (3, "rim_shot", 1), (3, "cymbal", 1)], idx=1)
+s = add(Song("patlen20_909", "TR-909 A1 of length 20 (bass and closed hihat on 0,4,8,12): steps 16..19 read "
+             "A2's header (step 16: bass = 16, a value the main pass skips) and its steps 0..3 (values 1..3)."))
+s.pdrum("tr909", ["bass", "closed_hihat"], HITS)
+set_len(s, "tr909", 0, 20)
+s.pdrum_cells("tr909", [(0, "snare", 1), (0, "accent", 2), (1, "clap", 2), (2, "low_tom", 3),
+                        (3, "rim_shot", 1), (3, "crash", 2)], idx=1)
+
+s = add(Song("patlen255_303", "TB-303 #1 A1 of length 255 over 2 bars: steps 16..31 read A2 (a second line) "
+             "shifted by two bytes."))
+src303(s)
+set_len(s, "tb303", 0, 255)
+plain303(s, idx=1, notes=NOTES2, accents=(4,), slides=(9,))
+for kind in ("tr808", "tr909"):
+    k = kind[2:]
+    s = add(Song("patlen255_%s" % k, "TR-%s A1 of length 255 over 4 bars: steps 16..63 read A2, A3 and A4 "
+                 "(their headers too) shifted by two bytes." % k, bars=4))
+    s.pdrum(kind, ["bass", "closed_hihat"], HITS)
+    set_len(s, kind, 0, 255)
+    s.pdrum(kind, ["snare"], (1, 5, 9, 13), idx=1)
+    s.pdrum(kind, ["clap", "open_hihat"], (2, 10), idx=2, value=2 if kind == "tr909" else 1)
+    s.pdrum(kind, ["low_tom", "hi_tom"], (0, 3, 6), idx=3, accent=(3,))
+
+s = add(Song("patlen_live_303", "TB-303 #1 plays D8 (the last pattern) of length 17: step 16 reads the live "
+             "parameter block (+0xC7C): note = enabled 1, slide = pattern 31, accent = tune, up = cutoff 40, "
+             "down = resonance 40, rest = env mod 0, so it plays."))
+src303(s, cutoff=40, resonance=40, env_mod=0, pattern=31)
+# src303 writes its line into A1; this song plays it from D8 (pattern 31), and A1 stays empty
+s.pat303[0][31] = s.pat303[0].pop(0)
+set_len(s, "tb303", 31, 17)
+for kind, base in (("tr808", "+0x1890"), ("tr909", "+0x1891")):
+    k = kind[2:]
+    s = add(Song("patlen_live_%s" % k, "TR-%s plays D8 (the last pattern) of length 18: steps 16 and 17 read "
+                 "the live parameter block (%s), its bytes 0..23 (the enable flag, the pattern, the knobs) "
+                 "as the steps' 12 columns." % (k, base)))
+    s.drum[kind]["pattern"] = 31
+    s.pdrum(kind, ["bass", "closed_hihat"], HITS, idx=31)
+    set_len(s, kind, 31, 18)
+
+
 # ---------------------------------------------------------------- output
 README_HEAD = """# Diagnostic songs
 

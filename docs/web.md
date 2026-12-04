@@ -465,11 +465,12 @@ from the desktop app is in `docs/ui_spec.md` section 26.
   (`#orb-error`) with the message and a Reload button. The module is dead after it (wasm32
   aborts). `?debug-panic` in the page's URL panics in the first frame (the box's check).
 - **For checks.** `window.orbState()` (from the module's `state()`) returns what the last frame
-  saw: the context's state and rate, the engine's frames, tick, play state and generation, the
-  commands not shown yet, the song's kit, the status line, the number of errors, the worklet's
-  statistics (`quanta`, `maxGapMs`, `dead`), Chrome's `playbackStats` (underruns) and whether
-  the loading screen is gone. `window.orbSuspendAudio()` suspends the context, as a browser does
-  before the first gesture, so a check can see the next click or key press resume it.
+  saw: the context's state and rate, the renderer (section 7.7), the engine's frames, tick,
+  play state and generation, the commands not shown yet, the song's kit, the status line, the
+  number of errors, the worklet's statistics (`quanta`, `maxGapMs`, `dead`), Chrome's
+  `playbackStats` (underruns) and whether the loading screen is gone.
+  `window.orbSuspendAudio()` suspends the context, as a browser does before the first gesture,
+  so a check can see the next click or key press resume it.
 - **Loading.** `index.html` covers the page with an opaque loading screen (`#orb-loading`) that
   takes every click: it shows the download of the page's module with a bar (a streamed `fetch`
   of `orb_web_bg.wasm`, given to wasm-bindgen's `init`), then "Starting", then the app's steps
@@ -630,15 +631,216 @@ page's only third-party request besides raw.githubusercontent.com (the collectio
 async in the `<head>`, so it does not hold up the loading screen; if it fails (offline,
 blocked, localhost) nothing else changes.
 
+### 7.7 The renderer: WebGPU, else WebGL2 (task-360)
+
+eframe 0.37 draws the page with wgpu 30 (`eframe::WebOptions::default()`, renderer `Wgpu`).
+egui-wgpu 0.37's default setup asks for `PRIMARY | GL`, which on the web is WebGPU and WebGL2
+(wgpu's `webgl` feature is on: egui-wgpu's default features), and creates the instance with
+`wgpu::util::new_instance_with_webgpu_detection` (`WgpuSetup::new_instance`, egui-wgpu
+`src/setup.rs`): when `navigator.gpu` is missing, or `navigator.gpu.requestAdapter()` gives
+no adapter (wgpu `src/util/init.rs`, `is_browser_webgpu_supported`), WebGPU is dropped and
+the page draws with WebGL2. So a browser with `navigator.gpu` but no adapter falls back by
+itself; the page needs no check of its own.
+
+- **`?webgl`** in the page's URL asks wgpu for its GL backend only (WebGL2), on a browser
+  that has WebGPU (`web_renderer::webgl_param`).
+- **The renderer in use** is logged at the start (`OpenRB-338: renderer: wgpu BACKEND TYPE
+  NAME`) and is `renderer` in `window.orbState()`: `BrowserWebGpu Other ` (Brave gives
+  WebGPU no adapter name) or `Gl Other Brave`.
+- **No renderer at all** (neither WebGPU nor WebGL2: hardware acceleration off, WebGL
+  disabled) fails eframe's start; when eframe's error is wgpu's "Failed to create surface for
+  any enabled backend" (no context for the canvas) or "No suitable graphics adapter found"
+  (no adapter), the page's error box says "this browser cannot draw the panel: it gives the
+  page neither WebGPU nor WebGL2 (is hardware acceleration off?)" with eframe's error under
+  it; any other start error shows as "the page could not start its renderer: ERROR"
+  (`web_renderer::start_error`). Never a blank page.
+- **The texture limit (task-362).** egui-wgpu 0.37 asks every device for
+  `max_texture_dimension_2d` 8192 (`WgpuSetupCreateNew::without_display_handle`, src/setup.rs,
+  over `downlevel_webgl2_defaults()` for GL and `Limits::default()` for WebGPU), whatever the
+  adapter has. On a GPU whose WebGL2 allows 4096 `request_device` then fails and the page
+  showed its start error box: "OpenRB-338 could not start: Limit 'max_texture_dimension_2d'
+  value 8192 is better than allowed 4096" (a real Android phone, the user, 2026-12-02; the
+  wording is wgpu-core's, so WebGL2). The page now wraps egui-wgpu's device descriptor and asks
+  for `min(8192, the adapter's limit)` (`web_renderer::texture_limit`), for WebGPU and WebGL2.
+  Everything follows the device's limit:
+  - egui's `max_texture_side`, which eframe takes from the device: the font atlas and
+    `app::part_texture`'s cap of the panel's part images (`capped_hint`, task-153; a part too
+    big is rasterized smaller and drawn scaled);
+  - the canvas, whose drawing buffer is the surface texture (eframe sizes it to the CSS size
+    times the DPR, with no cap; wgpu refuses a larger surface, and its GL backend then panics):
+    `web::clamp_canvas` sets the canvas's CSS `max-width` and `max-height` to
+    `floor((limit - 1) / DPR)` CSS px when the device is made and in every frame, and makes
+    the drawing buffer smaller at once when it is over the limit (the first frame, a DPR
+    change). On a window larger than the limit the panel is drawn in a canvas that does not
+    fill it, on the page's background.
+  - `?max-texture=N` (N >= 64) lowers the limit further, for the checks. With WebGPU it
+    changes nothing: Brave's WebGPU device reported 8192 with `?max-texture=2048` [C] (Brave
+    via the extension, 2026-12-02), and WebGPU devices in general probably get at least the
+    default 8192 whatever is asked [G]. Use it with `?webgl`.
+  - The classic skin's panel image is 624N x 510N for a bitmap set of scale N, and the splash
+    pictures are small; none comes near 4096.
+- **wgpu errors no error scope caught** (task-362): the browser's WebGPU only logs them to
+  the console (nothing in eframe or egui-wgpu sets `onuncapturederror`), and wgpu's own GL
+  backend panics on them (wgpu 30 `src/backend/wgpu_core.rs`, `default_error_handler`). The
+  page sets the device's handler (`Device::on_uncaptured_error`, `web::uncaptured_error`):
+  the first error shows in the error box ("The panel's renderer reported an error, so the
+  panel may not be drawn. ..." with wgpu's text), the first 10 are logged, and the page goes
+  on (one box, however many errors come). `?debug-gpu-error` makes a texture one pixel over
+  the limit on purpose, the handler's test (as `?debug-panic` is the panic hook's).
+- **`window.orbState()`** has `textures`: `limit` (the device's `max_texture_dimension_2d`),
+  `largest` (the largest texture so far, of egui's textures and the canvas, by the longer
+  side) and `canvas` (the drawing buffer), and `gpuErrors` (the uncaptured errors so far).
+  The largest egui texture is the font atlas, as wide as the limit (8192x32, 4096x32 ...).
+- **A lost WebGL context** (the browser's GPU process crashed or was reset) is not recovered
+  by wgpu's GL backend or eframe: the canvas would stay empty. `index.html` listens for
+  `webglcontextlost` on the canvas and shows the error box ("The browser lost the page's
+  graphics (its GPU process stopped or was reset), so the panel cannot be drawn. Reload the
+  page to start again."), removing the loading screen if it is still up.
+- **A lost WebGPU device** (task-363; the `GPUDevice.lost` promise resolves: a GPU process
+  crash, a driver reset, the browser reclaiming the device) is not recovered either: egui-wgpu
+  0.37 and eframe 0.37 set no lost callback and make no new device, and the canvas keeps its
+  last frame or stays dark. The page sets wgpu's lost callback on the device eframe made
+  (`Device::set_device_lost_callback` on `CreationContext.wgpu_render_state`'s device, only
+  when the backend is `BrowserWebGpu`; WebGL2 keeps index.html's `webglcontextlost` handler);
+  on WebGPU wgpu 30.0.1 implements it as a `then` on `GPUDevice.lost` (`src/backend/webgpu.rs`
+  `set_device_lost_callback`, the reason mapped to `Destroyed` or `Unknown`). The callback
+  (`web::device_lost`) logs `OpenRB-338: the WebGPU device was lost (REASON): MESSAGE`, removes
+  the loading screen and shows the error box once, with the context-lost box's words and the
+  browser's message under them (`web_renderer::device_lost`); an uncaptured wgpu error after
+  it does not replace the box. `window.orbState()` has `deviceLost`.
+  - The page never destroys its device: wgpu's WebGPU device does nothing when dropped
+    (`impl Drop for WebDevice`, a no-op) and eframe's `WebPainterWgpu::destroy` only drops the
+    render state. So a `Destroyed` reason shows the box only under `?debug-device-lost`, and
+    between `pagehide` and `pageshow` (the page being left or reloaded) no loss shows a box.
+  - **`?debug-device-lost`** calls `device.destroy()` 3 s after the device is made, the
+    callback's test (as `?debug-gpu-error` is the error handler's); inert unless given.
+  - Not checked: a real GPU process crash (`brave://gpucrash` would restart the GPU process of
+    the user's whole browser), so the `Unknown` reason and its message are not seen yet.
+
+**The Android Emulator report (2026-12-02).** The user's first Android test (Android Emulator,
+Medium Phone API 37, arm64, Chrome 145) showed a dark empty page after the loading screen, and
+Chrome's console "No available adapters.". The task guessed that the page had no WebGL2
+fallback; that is refuted (checked over DevTools, `adb forward tcp:9222
+localabstract:chrome_devtools_remote`):
+- `navigator.gpu` exists, `requestAdapter()` gives `null` ("No available adapters." is
+  Chrome's warning for it), and the page's canvas holds a `webgl2` context: wgpu's adapter is
+  `Gl Cpu Android Emulator OpenGL ES Translator (ANGLE (Google, Vulkan 1.3.0 (SwiftShader
+  Device ...)))`. In 35 s the page drew 39 frames (39 `blitFramebuffer` to the canvas, 17,524
+  `drawElementsInstanced`) with no WebGL error, the loading screen went away, and a tap then
+  Space played the song (`orbState`: context running, frames advancing, no errors).
+- Yet nothing of it shows: with the page's background set to red the whole page is red, so
+  the canvas is never composited. A WebGL2 canvas of a test script, cleared to green, does not
+  show either, while a 2D canvas beside it does. The emulator's Chrome composites no WebGL
+  canvas: the emulator's log says "API level 37 requires GLES 3.1, forcing software rendering
+  for GLES" (`gles_mode_selected:swangle`), although chrome://gpu reports WebGL and WebGPU as
+  hardware accelerated.
+- So with the emulator's default GPU mode (SwiftShader, forced on API 37) the blank page is
+  the emulator's, not the page's; the page cannot detect a canvas the browser does not composite
+  (its own WebGL calls and read-backs all succeed).
+- **With `-gpu host`** (`emulator -avd Medium_Phone_API_37.0 -gpu host -no-snapshot-save`,
+  `gles_mode_selected:host`) Chrome draws WebGL and the page. WebGPU still has no adapter, and
+  wgpu picks WebGL2: `Gl IntegratedGpu Android Emulator OpenGL ES Translator (Apple M1 Pro)`.
+  The user ran webglsamples.org/aquarium there; over DevTools `webgl` gave "WebGL 1.0 (OpenGL
+  ES 2.0 Chromium)" and `webgl2` "WebGL 2.0 (OpenGL ES 3.0 Chromium)" on that renderer, neither
+  lost, and the page (main, 2026-12-02) drew the whole panel (checked by the supervisor).
+- **Right after a cold start into host mode** Chrome's GPU process can abort on every WebGL
+  context (logcat: `[FATAL:ui/gl/gl_version_info.cc:73] Chrome runs only on top of OpenGL ES
+  through either ANGLE or native: VERSION = `, thread CrGpuMain); after three such crashes the
+  system killed Chrome's browser process (signal 9). Then a test page's WebGL2 context is lost
+  at once and nothing WebGL shows; the page shows the context-lost error box, or, once Chrome
+  gives no WebGL2 context, the start error box. In the supervisor's boot this stopped after
+  Chrome restarted. In two later boots (task-360's checks, 19:04 to 19:20) it went on through
+  every restart of Chrome (`am force-stop com.android.chrome`, five in all), two aborts per
+  start, with current main's page too (its start error box once).
+- **Chrome 145 in the API 37 emulator composited no WebGL canvas in the failing boots, the
+  aquarium included (task-362, 2026-12-02).** Task-360 saw
+  the page load on WebGL2, its context not lost, and stay dark; the supervisor saw it again
+  on main (intermittently: another boot drew the panel). Checked in a boot where it happened
+  (Chrome 145, over DevTools; the check scripts are in task-362's notes):
+  - the page works: its frame loop runs (60 `blitFramebuffer` to the canvas and 27,199 draw
+    calls in 3 s), the canvas is sized (CSS 411x810, drawing buffer 1080x2127, DPR 2.625),
+    the loading screen is `display: none` and nothing covers the canvas, and `readPixels` of
+    the canvas after a frame gives the panel's colors;
+  - but in that boot Chrome composited no WebGL canvas at all (observed in that boot, not
+    known beyond it): webglsamples.org/aquarium alone in a freshly
+    started Chrome (fps 56, no GPU-process abort) shows its page and overlay but no fish, and
+    a five-line page with a WebGL2 canvas cleared green each frame shows only its 2D canvas.
+    Chrome's own capture (DevTools `Page.captureScreenshot`) misses the WebGL canvas too, so
+    it is not the emulator's display;
+  - Vivaldi in the same boot drew WebGL: the aquarium, and the whole panel. The renderer
+    strings, as read: Vivaldi's `orbState().renderer` (wgpu's adapter name) was `Gl
+    IntegratedGpu ANGLE (Google (Apple), Android Emulator OpenGL ES Translator (Apple M1 Pro),
+    OpenGL ES 3.0)`; Chrome's was `Gl IntegratedGpu Android Emulator OpenGL ES Translator
+    (Apple M1 Pro)`, and its `WEBGL_debug_renderer_info` `UNMASKED_RENDERER_WEBGL` read over
+    DevTools was `Android Emulator OpenGL ES Translator (Apple M1 Pro)`. That Chrome runs on
+    the emulator's GLES without ANGLE is read from these strings only [G].
+  - A separate Chrome defect there: `navigator.gpu.requestAdapter()` aborts Chrome's GPU
+    process (the `gl_version_info.cc:73` abort above) and resolves to `null`; a page that only
+    calls it reproduces it, a page without it does not. wgpu's WebGPU detection calls it at the
+    page's start (egui-wgpu 0.37.0 `src/setup.rs:131` calls
+    `wgpu::util::new_instance_with_webgpu_detection`, which calls
+    `is_browser_webgpu_supported` at wgpu 30.0.1 `src/util/init.rs:122`, whose
+    `gpu.request_adapter()` is at `:90`), so logcat shows one abort per page load; Chrome
+    restarts its GPU process and the page draws on WebGL2. It is not what makes the page dark
+    (the aquarium is dark without it).
+  The page cannot see this: every WebGL call and read-back succeeds. So the Android checks use
+  the emulator with `-gpu host` and a browser in which a WebGL sample page draws (Vivaldi, or
+  Chrome when the aquarium draws).
+- **The user's phone (Vivaldi, 2026-12-02)** showed the start error box of the texture limit
+  above, which this page fixes. Whether the dark page reported first was the same failure is
+  not known.
+
+Checked in Brave via the extension (it reports itself as Chrome 157; macOS, 2026-12-02): the
+default page draws with `BrowserWebGpu`, as before; `?webgl` draws with `Gl Other Brave`, and
+the two screenshots (1259x892) differ in 138 of 3,371,760 color bytes by more than 16 (JPEG
+noise; mean difference 0.008). With `?webgl`, `WEBGL_lose_context.loseContext()` on the
+page's canvas shows the context-lost error box.
+
+Checked for task-362 (2026-12-02), each with `orbState().textures` and no wgpu error unless
+asked for:
+- Vivaldi in the emulator (`-gpu host`, 1080x2400, DPR 2.625): desktop mode (980x1708 CSS px,
+  canvas 2572x4485, limit 8192) draws the panel; `?max-texture=4096` draws it with the canvas
+  at 2572x4095 (CSS 980x1560); `?max-texture=2048` at 2045x2045 (CSS 779x779, the rest of the
+  page its background). Landscape (980x281 CSS px, canvas 2572x738) draws, at 8192 and 4096.
+- A high-resolution display (`adb shell wm size 2160x3840`, `wm density 560`: DPR 3.5, the
+  only AVD being the phone): portrait (617x940 CSS px, canvas 2160x3290) and landscape (canvas
+  3840x1610) draw at 4096.
+- Brave via the extension (Chrome 157, macOS, 1259x892 CSS px at DPR 2, the largest window
+  the screen takes): the default page (`BrowserWebGpu`) and `?webgl` draw with the canvas at
+  2518x1784; `?webgl&max-texture=2048` draws with the canvas at 2046x1784, largest texture
+  2048x32.
+- `?debug-gpu-error` shows the box once with wgpu's text: in Brave on WebGPU (the browser's
+  "Texture size ... exceeded maximum texture size ...") and in Vivaldi on WebGL2
+  ("Validation Error ... Dimension X value 8193 exceeds the limit of 8192"); `gpuErrors` 1.
+- The native app's screenshots (`--screenshot`, and `--demo --screenshot`, at the default
+  size) are byte-identical to main's: the change is in the web page's code only.
+
+Checked for task-363 in Brave via the extension (it reports itself as Chrome 157; macOS,
+2026-12-03), all [C]:
+- `?debug-device-lost` on WebGPU (`BrowserWebGpu Other `): 3 s after the start the console has
+  the destroy warning and `the WebGPU device was lost (Destroyed): Device was destroyed.`, and
+  the error box shows once, over the panel's last frame, with "Device was destroyed." under the
+  text and its Reload button (which reloads the page); `deviceLost` true, `gpuErrors` 0, one
+  box, no loading screen. No uncaptured wgpu error followed in the next seconds: the lost
+  device's calls give none.
+- The same page with a synthetic `pagehide` dispatched before the destroy: the loss is logged
+  but no box shows (`deviceLost` false).
+- A reload of the default page, and leaving it for another URL: no lost line in the console
+  (the extension keeps the console across navigations), so Brave does not resolve `lost`
+  while the page unloads, and no box.
+- The default page draws as before (`BrowserWebGpu`, limit 8192, canvas 2518x1784, no error);
+  `?webgl` (`Gl Other Brave`) with `WEBGL_lose_context.loseContext()` shows the context-lost
+  box as before, without the browser's message, and `deviceLost` stays false.
+
 ## 8. The collection index: `orb web-index` (task-173)
 
 The page cannot list a GitHub repository (60 unauthenticated API requests an hour) or read the
 mods to find one by its INFO name (326 mods, about 1 GB). The deploy runs, once per release,
 
     orb web-index --songs rb-songs/songs --mods rb-mods/mods \
-        --songs-commit SHA --mods-commit SHA -o index.json
+        --songs-commit SHA --mods-commit SHA -o index-v2.json --output-v1 index.json
 
-and the page fetches `index.json`, then only the song and the mod it needs, from `raw_base` +
+and the page fetches `index-v2.json` (8.5), then only the song and the mod it needs, from `raw_base` +
 `path` (raw.githubusercontent.com sends `Access-Control-Allow-Origin: *`; a path is the file's
 name as git stores it, so the page percent-encodes it). The subcommand is a developer tool,
 hidden from `orb --help` (task-137). The Pages workflow does not run it in one piece: it caches
@@ -662,7 +864,7 @@ arrays (no key names per entry), folders and mods are numbers, a hash is base64u
 | Key | Value |
 |---|---|
 | `format` | `"orb-web-index"` |
-| `version` | `2` (task-338); a change of a key's meaning, or a removed key or column, raises it; a column added at the end does not. Version 2 added four columns before `mod_variants` (which `combine` appends to the part rows), so the cached parts of version 1 are not read |
+| `version` | `2` (task-338); a change of a key's meaning, or a removed key or column the page reads, raises it; a column added at the end does not, and neither does a removed column no page reads (`last_event_bar` and `loop_start_bar`, task-348). Version 2 added four columns before `mod_variants` (which `combine` appends to the part rows), so the cached parts of version 1 are not read |
 | `songs_repo`, `mods_repo` | `{name, commit, raw_base}`: `name` is `"rb-songs"` / `"rb-mods"`, `commit` the `--songs-commit` / `--mods-commit` text or null, `raw_base` `https://raw.githubusercontent.com/pingw33n/<name>/<commit>/` (pinned to the commit, so a later push never mismatches the index) or null without the commit |
 | `mods_dir` | the mods' folder in `rb-mods` (`"mods"`) |
 | `song_dirs` | the songs' folders, sorted, each relative to the repository root (`"songs"`, `"songs/Some/Folder"`) |
@@ -670,8 +872,7 @@ arrays (no key names per entry), folders and mods are numbers, a hash is base64u
 | `mod_columns`, `mods` | the columns of a mod row, and the rows, sorted by file name |
 
 A **song row** has the columns `dir`, `file`, `size`, `sha256`, `error`, `format`, `version`,
-`title`, `mod_name`, `tempo_bpm`, `last_event_bar`, `mode`, `loop_on`, `loop_start_bar`,
-`loop_bars`, `mod_variants`. The song's path is
+`title`, `mod_name`, `tempo_bpm`, `mode`, `loop_on`, `loop_bars`, `mod_variants`. The song's path is
 `song_dirs[dir] + "/" + file`.
 - `size` (bytes) and `sha256` (the file's SHA-256, base64url without padding, 43 characters; the
   alphabet is `A-Z a-z 0-9 - _`).
@@ -679,11 +880,14 @@ A **song row** has the columns `dir`, `file`, `size`, `sha256`, `error`, `format
   read error), and every column after it is null.
 - The facts are those of `orb info --json` (`SongFacts`, so the page and the CLI agree), only the
   ones the browser shows: `format` (`"rbs"` or `"rb1x"`), `version`, `title`, `mod_name`,
-  `tempo_bpm`, `last_event_bar` (1-based bar of the latest track event, null for a song with no
-  events), and, for the random choice (task-338, section 9.5): `mode` (`"song"` or `"pattern"`),
-  `loop_on` (1 or 0), `loop_start_bar` (counted from 0) and `loop_bars` (the loop's length in
-  bars). The rest of `orb info` (text, web page, copyright, shuffle and so on) is read from the
-  song when it is opened.
+  `tempo_bpm`, and, for the random choice (task-338, section 9.5): `mode` (`"song"` or
+  `"pattern"`), `loop_on` (1 or 0) and `loop_bars` (the loop's length in bars). `last_event_bar`
+  and `loop_start_bar` were columns until task-348 and are gone: no page read them, and
+  `orb info` now gives the song positions (`last_event`, `loop_start`; they are not in the index).
+  Dropping two columns the page does not read needs no version bump: the page takes a column by
+  name and one that is missing is null (`Table::cell`), so the pages of format 2 deployed before
+  task-348 read the new file (8.5). The rest of `orb info` (text, web page, copyright, shuffle
+  and so on) is read from the song when it is opened.
 - `mod_variants`: the indexes in `mods` of every mod whose INFO name is `mod_name`, in orb's
   order; the first is the mod `orb render` loads. The built-in kit is `mod_name` equal to
   `"Standard ReBirth"` exactly (the song then has no variants); any other song with no variants
@@ -749,6 +953,27 @@ older than the other, and on the real collections (rb-songs `a5985e2`, rb-mods `
 bytes). The part files carry the format version, so a part of another version is refused; the
 cache key of the workflow holds a hash of the code that makes them (docs/building.md).
 
+### 8.5 File names and format 1 (task-346)
+
+The file is named by its format version: the page of format 2 fetches `index-v2.json`
+(`collection::INDEX_URL`, with a unit test that ties it to `webindex::VERSION`), and a later
+format bump changes the name (`index-v3.json`), so a web app still running or cached in a
+browser (GitHub Pages serves old files from cache for a while, and an open tab keeps the old
+app) never meets a format it refuses. The page asks for it with the request cache mode
+`no-cache`, so a deploy's new index is seen.
+
+`index.json`, the name the apps deployed before 2026-11-30 fetch, is **kept in format 1** (the
+layout of before task-338: `"version": 1` and the song rows without `mode`, `loop_on`,
+`loop_start_bar` and `loop_bars`, with `last_event_bar`; checked byte for byte against the old
+orb's output on the same parts). `orb web-index ... --output-v1 FILE` writes it beside the main
+output. Both files are made from the full rows of the parts, which still hold `last_event_bar` and
+`loop_start_bar` (`webindex::ROW_COLUMNS`): `webindex::format_2` drops those two by name for
+`index-v2.json` (task-348) and `webindex::format_1` drops the four columns of format 2 for
+`index.json`, `scripts/build-web.sh --index-v1 FILE` publishes it as `index.json`, and the
+Pages workflow passes both. It is a stale
+copy for old apps only, to be removed by a later task (the first deploy after the user decides
+it has been long enough; one release cycle is suggested): the new page never reads it.
+
 ## 9. The collections on the page (task-174)
 
 The page offers the songs of rb-songs and the mods of rb-mods (the user's design of
@@ -759,9 +984,9 @@ What the user sees is in `docs/ui_spec.md` section 26. Code: `crates/orb-ui/src/
 (the index, the checks and the cache record; it builds on every target and its tests run
 natively) and the section "the collections" of `crates/orb-ui/src/web.rs`.
 
-- **The index.** At the start the page fetches `index.json` next to it (a relative URL, with the
+- **The index.** At the start the page fetches `index-v2.json` next to it (a relative URL, with the
   request's cache mode `no-cache`, so a deploy's new index is seen; `scripts/build-web.sh --index
-  FILE` puts it there) and reads it with `collection::Index::parse` (format 1, the columns looked
+  FILE` puts it there, 8.5) and reads it with `collection::Index::parse` (format 2, the columns looked
   up by name). Every song and mod with a hash becomes a **lazy file** of the memory file system
   (`orb_cli::fs::insert_lazy`, section 7, "The mods folder is read lazily"): `/rb-songs/<path>`
   and `/rb-mods/<path>`, with the size, and for a mod an INFO holding its index name. So the
@@ -1030,17 +1255,44 @@ the Options item). The item is on the page only (native and plugin menus do not 
   unsaved-changes prompt first: Cancel leaves it off (`App::web_radio_cancelled`; with no song
   that can open, or the index not read, it stays off with the message of Open Random). The song
   is played once its player is ready (the click is the gesture the browser wants for audio).
-- **The switch.** While it is on, each frame compares the transport position with the last
-  frame's: a song in song mode with the loop on that is playing and whose position fell from the
-  last bar before the loop end to the first bar after the loop start has wrapped (`wrapped`; a
-  rewind of a bar or ten bars is not a wrap). The next random song is then picked (not the open
-  one) and opened as Open Random opens it: the old song keeps looping until the new one is
-  downloaded and replaces it, so the only stall is the song load. No second pick is made while
-  one is under way (until the document changes, or 60 s pass: a failed download).
+- **The switch** (task-347 replaced the first build, which compared the position of two frames
+  and opened the next song only after the song had wrapped, so the old loop start played until
+  the download finished, over a second on a phone). While radio mode is on, the page sends the
+  player `Command::StopAtLoopEnd(true)` (orb-player; not a message of the original's; the player
+  keeps it for every song it makes current, `Snapshot::stop_at_loop_end` says it is on, and the
+  page sends it again when the snapshot disagrees, so a restarted audio player gets it back;
+  off when radio mode is off). With it on, `Sequencer::tick` (orb-engine) does not wrap at the
+  loop end (the block where `loop_end <= pos < loop_end + inc`, the original's own test): it
+  applies the events up to `loop_end - 1`, counts the end (`Snapshot::loop_ends`), halts the
+  song (slot 4 on the devices: only their release tails sound) and locates to the loop start,
+  so a Play plays the loop again. The song ends at the block that would have wrapped, with no
+  sample of the loop start after it; renders with the command off are unchanged. The page sees
+  the end as `loop_ends` rising within one player generation (not from sampled positions: a
+  locate back to the start, or a frame gap longer than a bar, no longer matter), then opens the
+  next song as Open Random opens it; the stop is audible only as the load gap. No second pick
+  is made while one is under way (until the document changes, or 60 s pass: a failed
+  download). Stop by the user stops as before; Play after the automatic stop plays the same
+  song, and the next end switches. Since task-354 this page-driven open is only the fallback:
+  the song picked ahead waits in the player, which starts it itself at the loop end (section
+  9.5.3).
+- **The next song is fetched ahead** (task-347, `App::web_radio_prefetch`, `web_radio_pick`):
+  once a song plays with no pick ahead (one try per document), the next random song (not the
+  open one) is picked, and the song and its mod (the first of the song's `mod_variants`) are
+  downloaded by the same path as an open (`fetch_file`: the Cache API, its LRU record and cap,
+  the hash check) but with no download dialog, and written into the memory file system, so the
+  later open finds them as read (this works where the page has no Cache API, such as a plain
+  `http` address on a phone). The loop end and the skip button open that pick. The mod is the
+  one the open will use: the song's INFO name resolved by `resolve_mod_file` (the preferred file
+  among those that share the name). A pick whose download is not done yet is opened as any
+  other: the open starts its own download of the files still lazy (the prefetch writes the same
+  bytes when it finishes; a file it had already written is read from memory). A pick whose
+  download failed, or that is the open song by then, is replaced by a fresh random pick made
+  then, with the song stopped.
 - **A song edited while radio mode is on** is not replaced unasked: at its loop end the status
   line says "Radio Mode keeps this song: it is modified. Save it, or turn Radio Mode off and on,
-  for the next one", and the song loops on. Once it is saved (not modified), the next loop end
-  picks. This is the supervisor's default, which the user can change at review.
+  for the next one", and the song, stopped at its loop end, stays (Play plays it again). Once
+  it is saved (not modified), the next loop end picks. A modified song therefore stops at its
+  loop end and radio mode keeps it (the user's review of 2026-11-30).
 - **Every open plays** (the user's review of 2026-11-30): while radio mode is on, any song that
   becomes the open document (Open..., Open from Collection..., Open Random from Collection, a
   drop, Back or Forward, a `?song=` link) is played once its values are in, as a radio pick is.
@@ -1086,8 +1338,9 @@ the Options item). The item is on the page only (native and plugin menus do not 
   which a load must not do on its own; the address (`radio=true`, above) keeps it.
 - **Tests.** `collection.rs`: `random_skips_pattern_mode_loop_off_and_lengths` (the cases and the
   bounds, with the index built in the test), `random_picks_only_songs_that_can_open_and_not_the_open_one`
-  (the mod), `the_loop_wrap_is_a_fall_from_the_end_to_the_start` (`loop_wrapped`),
-  `the_radio_parameter_is_read_and_written`; `menu.rs`
+  (the mod), `the_radio_parameter_is_read_and_written`; `orb-player/tests/live.rs`:
+  `the_stop_at_the_loop_end_leaves_no_loop_start` (task-347); `wire.rs`: the command and the
+  snapshot fields round trip; `menu.rs`
   (`the_radio_indicator_is_short_where_the_menus_leave_no_room`,
   `the_skip_icon_is_two_triangles_and_a_bar_inside_its_button`), `parses_format_1`, `reads_what_orb_web_index_writes`; `tests/web_index.rs`
   (`index_of_a_fixture`: the columns). The switch is checked in Brave (section 9.5.1).
@@ -1129,3 +1382,114 @@ context), in an own tab:
   as the whole bar. Fixed with the layout's cursor (above).
 - Not emulated: a phone-width window (the browser window will not shrink below its minimum); the
   user checks the phone.
+
+### 9.5.3 A hidden tab, and the switch in the audio thread (task-354)
+
+The user's report (2026-12-01, Brave on desktop, radio mode on, the tab in the background): a
+few songs switched, then playback stopped until the tab was shown again.
+
+**Measured (Brave via the extension, which reports itself as Chrome 157; macOS, 2026-12-01).**
+A tab the extension drives never becomes hidden (its page stays `visible` and gets 120
+animation frames a second, even behind a new tab or a covering popup window), so the pages
+measured were popup windows opened from it (`window.open`, same origin): those report `hidden`
+and are throttled for real. The app's page was started there through a copy of `index.html` that
+says `visible` and turns animation frames into timers until a call ends the pretence and fires
+`visibilitychange` (so the app starts, then is the hidden page it really is). The test songs:
+four songs of the built-in kit (an 808 pattern at 120 bpm, a loop of 32 bars, 64 s) whose 808
+is switched off 0, 3, 8 and 20 bars before the loop end (silent tails of 0, 6, 16 and 40 s), in
+a collection index of their own served from localhost. The observed rules:
+
+- **eframe 0.37 runs no frame in a hidden page.** It schedules its loop with `setTimeout(10)`
+  instead of `requestAnimationFrame` (`web_runner.rs`), and calls only `App::logic`, never
+  `App::ui` (`app_runner.rs`: "The tab is hidden, so we run no egui pass at all"). The app had no
+  `logic`, so all of radio mode (`web_radio_frame`, called from `App::ui`) stopped the moment the
+  page was hidden: with the build before this task, a hidden page playing `tail00.rbs` stopped at
+  its loop end (64 s) and nothing else happened for 130 s; on `visibilitychange` back to visible
+  the first frame showed the song stopped at the loop start and the next one opened `tail06.rbs`.
+  So the switches the user saw were made while the page was visible [G]. Not measured: which
+  window states Brave counts as visible (here the measured covering was of the extension's tab,
+  which stayed visible behind a new tab and behind a popup window that covered it).
+- **Timers of a hidden page run once a second** (a 100 ms `setInterval` and a chained
+  `setTimeout(10)`: 1000 ms gaps; a 1000 ms interval came at 2000 ms). Nothing froze in 15
+  minutes hidden, and the page's AudioContext kept running throughout.
+- **An audible page is not throttled.** A 440 Hz tone at gain 0.02 lifted the throttling within
+  0.2 s (100 ms timers at 100 ms, the chained timeout at 13 to 16 ms), also after 15 minutes
+  hidden. When the output went silent (zeros, the context running) the timers stayed
+  unthrottled for about 30 s more, then went back to once a second.
+- **Below the audible level nothing changes.** A signal of 1 LSB (±1/32768, -90 dBFS) left the
+  page throttled; 16 LSB (-66 dBFS) counted as audible (Chromium's audibility threshold is
+  about -72 dBFS, `AudioStreamMonitor`; [G] for Brave's build, consistent with these two
+  points).
+- **After 5 minutes hidden, a long silence gives 10 s gaps.** In the app's hidden page two timer
+  gaps of 10.0 and 10.6 s were seen, each in a 40 s silent tail more than 6 minutes after the
+  page was hidden, each ending when the next song sounded. Chrome's intensive throttling (once a
+  minute) was not seen in 15 minutes.
+- **A silent `<audio>` loop (variant c) and a `MediaStreamAudioDestinationNode` played by an
+  `<audio>` element with the Media Session set (variant a), both carrying silence,** left the
+  page throttled at once a second, as without them.
+
+**The switch in the audio thread.** The song picked ahead (section 9.5, "fetched ahead") is now
+sent to the player once its download is done, as the player's waiting song:
+`Command::Next { id, song }` (orb-player; not a message of the original's; on the web
+`ToWorklet::Next`, built in the worklet from the same recipe as a Load). When
+`StopAtLoopEnd` stops the playing song at its loop end, the player starts the waiting song
+itself at the end of that engine call (`Audio::start_next`): slot 6 on the stopped song and the
+new song made current, as msg 53 does with a stopped current song (`Audio::activate`), then the
+play body, as `Command::Play`. So the next call renders the new song from its start, bit for bit
+what a Load and a Play queued right after the end would give, with the old song's release tail
+filling the rest of its last call (at most 1023 frames) and no silent gap. `Snapshot::
+next_started` then holds the waiting song's id (`next_waiting` says one is queued). The page
+(`App::web_radio_frame`) sees that id and makes the song the open document as an open does
+(`Link::next_started`: the panel made new with the song's values, its kit and tracks, nothing
+sent; `App::settle`: the document, the title, the address, the mod's startup sound when the
+kit changed), then picks and fetches the next one ahead. `Command::NextClear` drops the waiting
+song when radio mode is turned off, when the song is modified, and when another document is
+opened; `StopAtLoopEnd(false)` drops it too, and a restarted audio worklet has none (the page
+sends it again). Those two commands take a free slot of the garbage queue only when a song
+waits (one more while a song is pending, kept for its Play), so without a waiting song they fit
+as before; only radio mode sends either. The start itself lets go of the stopped song into the
+garbage queue. The page's commands always leave it a free slot (its loads send Stop before
+Load); other orders can in principle take the last one while nothing is collected (a Load while
+a song plays, then its Play), and then the start waits for a later call (`Audio::start_next`,
+a safety net) rather than drop a box in the callback.
+
+The page adopts a started song only while it is still wanted (the review of task-354): if
+another document was opened since it was queued, the page keeps that document (its Stop and
+Load reach the player after the switch and replace the started song); if the open song was
+edited meanwhile, the page loads the edited song into the player again, stopped, and the status
+line says radio mode keeps it. Until that Stop and Load apply, the started song is heard: at most
+a frame while the page is visible, up to a timer tick (a second, or the 10 s gaps above) while it
+is hidden. In both cases the started song's tracks, which the player publishes under its own
+generation (`Snapshot::next_generation`), are never taken as the open song's
+(`Link::refuse_next`), so Save and the reload keep the open song's tracks. When it adopts the song, the panel's events and the commands
+not sent yet, meant for the old song, are dropped rather than sent to the new one. If no song is waiting at the loop end (a slow download, a song that does not
+read or whose mod is not at hand, which the page then does not send), the song stops and the page
+opens the next one as before. With radio mode off nothing is sent and nothing changes.
+
+**The hidden page.** `App::logic` (orb-ui `app.rs`, wasm only) runs `App::web_hidden_logic`
+while the document is hidden: the picked files and downloads that arrived, `web_radio_frame`,
+the link's sync, the title and the address, and while radio mode is on a repaint request, so
+eframe calls it again at the next timer (once a second, see above).
+
+**Checked** (the same popup method, the build of this task): in 10 minutes hidden, 9 switches,
+64.1 s apart (64.8, 128.9, 192.8, 257.0, 320.9, 385.6, 449.5, 513.6 and 577.7 s), the page's
+catch-up (console line `OpenRB-338: Radio Mode: NAME started at the loop end`, the title and
+`?song=`) within the second of the switch, across the 40 s silent tails and past the 10 s timer
+gaps. Shown again, the panel showed the playing song at once (generation 12, unapplied 0). In a
+visible tab the switch showed in the first frame after it (tick 17, playing, the generation one
+up, with no Stop and Load in between). The variants (a), (b) and (c) of the task are not needed:
+the switch does not wait for the page, and the page runs once a second hidden whatever the
+output level. Not checked by the agent: a real background tab (the extension cannot make one),
+a session of hours, a mod song, Firefox and Safari; the user's long background session in Brave
+is task-354's last check.
+
+**Tests.** `orb-player/tests/live.rs`: `the_waiting_song_starts_at_the_loop_end_with_no_gap`
+(the switch against a Load and a Play after the end, bit for bit; the new song sounds in the
+next call), `without_a_waiting_song_or_the_stop_nothing_changes` (no waiting song, one
+dropped by NextClear, and the stop off: the renders of before),
+`the_waiting_song_starts_with_the_garbage_queue_at_its_floor`,
+`a_stop_or_a_load_while_a_song_waits_keeps_it`, `next_clear_with_a_pending_song`;
+`orb-ui/tests/radio_next.rs`: `a_started_waiting_song_drops_what_the_old_song_did_not_send`,
+`a_refused_waiting_song_leaves_the_open_songs_tracks`
+(`Link::next_started`; `web.rs` is wasm-only, so its race checks have no native test);
+`wire.rs`: `next_round_trip`, the snapshot's new fields and `NextClear` in the round trips.

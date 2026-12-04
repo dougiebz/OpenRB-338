@@ -26,6 +26,7 @@ pub mod core;
 pub mod drag;
 pub mod editor;
 pub mod fx;
+pub mod fx_editor;
 pub mod instance;
 pub mod midi_out;
 pub mod params;
@@ -369,20 +370,9 @@ impl Vst3Plugin for OrbPlugin {
         &[Vst3SubCategory::Instrument, Vst3SubCategory::Synth];
 }
 
-use fx::{CompressorPlugin, DelayPlugin, DistortionPlugin, PcfPlugin};
+use fx::{CompPlugin, DelayPlugin, DistPlugin, PcfPlugin};
 
-// The instrument first: hosts and the Audio Unit wrapper know it by its index 0 too.
-nice_export_clap!(
-    OrbPlugin,
-    PcfPlugin,
-    DelayPlugin,
-    DistortionPlugin,
-    CompressorPlugin
-);
-nice_export_vst3!(
-    OrbPlugin,
-    PcfPlugin,
-    DelayPlugin,
-    DistortionPlugin,
-    CompressorPlugin
-);
+// The instrument first: hosts and the Audio Unit wrapper know it by its index 0 too. The CLAP
+// export, of the instrument and the four effects, is this fork's (upstream exports VST3 only).
+nice_export_clap!(OrbPlugin, PcfPlugin, DistPlugin, DelayPlugin, CompPlugin);
+nice_export_vst3!(OrbPlugin, PcfPlugin, DistPlugin, DelayPlugin, CompPlugin);

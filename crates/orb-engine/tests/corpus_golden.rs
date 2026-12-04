@@ -2,7 +2,7 @@
 //! rendered by the engine and compared with its reference by the pass criterion of task-013, a
 //! byte-exact WAV (the sha256 of the whole file, header included, against `wav_sha256`).
 //!
-//! - `diag`: the 145 diagnostic songs, rbhost at 9088 idle blocks, FLAC references.
+//! - `diag`: the 157 diagnostic songs, rbhost at 9088 idle blocks, FLAC references.
 //! - `app`: the 11 exports of the original app itself, each at the N at which rbhost reproduces it
 //!   (`docs/export_state.md` section 13), FLAC references. The strongest check: no host of ours
 //!   between the original and the reference.
@@ -125,10 +125,10 @@ fn check_set(set_name: &str) -> usize {
     entries.len()
 }
 
-/// AC #1, #2: the 145 diagnostic songs at 9088 idle blocks.
+/// AC #1, #2: the 157 diagnostic songs at 9088 idle blocks.
 #[test]
 fn diag_songs_match_their_references() {
-    assert_eq!(check_set("diag"), 145);
+    assert_eq!(check_set("diag"), 157);
 }
 
 /// AC #1, #2: the 11 exports of the original app, each at its own fitted N.

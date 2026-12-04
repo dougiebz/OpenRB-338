@@ -13,7 +13,7 @@
 //! 14 (0x1000F940) the block.
 
 use crate::frame::{BLOCK, Block, BlockContext, GUARD, SendEffect, SongDevice};
-use crate::process::{DELAY_MASK, ProcessState};
+use crate::process::{DELAY_MASK, EchoLines, ProcessState};
 use crate::seq::TrackMut;
 
 /// The controllers: enabled, steps (1..32), mode (0 triplets, else sixteenths), feedback, pan.
@@ -109,6 +109,22 @@ pub struct Delay {
     pub write: u32,
     /// `+0x70`: the peak meter of the send bus (display only).
     pub peak: f32,
+    /// Not in the original (task-364): what the last block's loop ran with, for the echo
+    /// lines ([`SendEffect::echoes`]); `None` when the delay was disabled.
+    echo: Option<EchoBlock>,
+}
+
+/// The values one enabled block's sample loop runs with (0x1000F9BB..0x1000FA34).
+#[derive(Debug, Clone, Copy)]
+struct EchoBlock {
+    /// The smoothed pan gains, unrounded.
+    gl: f64,
+    gr: f64,
+    /// The feedback.
+    fb: f64,
+    /// The first read and write positions.
+    read: u32,
+    write: u32,
 }
 
 impl Delay {
@@ -126,6 +142,7 @@ impl Delay {
             length: 0,
             write: 0,
             peak: 0.0,
+            echo: None,
         }
     }
 
@@ -235,6 +252,7 @@ impl SendEffect for Delay {
             send.fill(GUARD);
             self.live[METER] = 0;
             self.peak = GUARD;
+            self.echo = None;
             return;
         }
         // 0x1000F95F (the update below touches no cell of the line)
@@ -256,6 +274,13 @@ impl SendEffect for Delay {
         let buf = self.process.delay();
         let mut rd = self.write.wrapping_sub(self.length) & DELAY_MASK;
         let mut w = self.write;
+        self.echo = Some(EchoBlock {
+            gl,
+            gr,
+            fb,
+            read: rd,
+            write: w,
+        });
         // 0x1000FA34: per sample, the read before the write (they meet when the length is 0)
         for i in 0..BLOCK {
             let x = buf.get(rd) as f64;
@@ -268,6 +293,57 @@ impl SendEffect for Delay {
             w = (w + 1) & DELAY_MASK;
         }
         self.write = w;
+    }
+
+    /// Not in the original (task-364): each live echo line runs the loop of 0x1000FA34 with
+    /// this block's length, feedback, smoothed pan gains and positions (the shared line's), on
+    /// its own send; its echo goes to its two outputs, `f32(x * g)` (the master's `x * g + l`
+    /// with nothing to add to); the send is emptied to 0, not to the 1e-6 guard
+    /// ([`EchoLines`]). A disabled delay stops every line, as it refills the shared one.
+    fn echoes(
+        &mut self,
+        lines: &EchoLines,
+        start: [bool; 4],
+        sends: &mut [Block; 4],
+        outs: &mut [Block],
+    ) {
+        let Some(b) = self.echo else {
+            lines.stop_all();
+            for s in sends.iter_mut() {
+                s.fill(0.0);
+            }
+            for o in outs.iter_mut() {
+                o.fill(0.0);
+            }
+            return;
+        };
+        for (c, send) in sends.iter_mut().enumerate() {
+            if start[c] && !lines.live(c) {
+                lines.line(c).clear();
+                lines.set_live(c, true);
+            }
+            let [ol, or] = &mut outs[2 * c..2 * c + 2] else {
+                unreachable!("two outputs per channel");
+            };
+            if !lines.live(c) {
+                send.fill(0.0);
+                ol.fill(0.0);
+                or.fill(0.0);
+                continue;
+            }
+            let buf = lines.line(c);
+            let (mut rd, mut w) = (b.read, b.write);
+            for i in 0..BLOCK {
+                let x = buf.get(rd) as f64;
+                ol[i] = st(x * b.gl);
+                or[i] = st(x * b.gr);
+                let s = send[i] as f64;
+                send[i] = 0.0;
+                buf.set(w, st(x * b.fb + s));
+                rd = (rd + 1) & DELAY_MASK;
+                w = (w + 1) & DELAY_MASK;
+            }
+        }
     }
 }
 

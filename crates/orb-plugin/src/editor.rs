@@ -88,7 +88,11 @@ pub fn resize_hint() -> ResizeHint {
 /// editor to the answer but keeps its own window at the size it asked for, so a larger answer
 /// was cropped.
 pub fn adjust_logical(new: (f64, f64)) -> (f64, f64) {
-    let min = (MIN_WINDOW_W as f64, MIN_WINDOW_H as f64);
+    adjust_logical_min(new, (MIN_WINDOW_W as f64, MIN_WINDOW_H as f64))
+}
+
+/// [`adjust_logical`] with a minimum of the editor's own (the effect plugins', task-351).
+pub fn adjust_logical_min(new: (f64, f64), min: (f64, f64)) -> (f64, f64) {
     // NaN (none seen) becomes the minimum
     (new.0.max(min.0), new.1.max(min.1))
 }
@@ -98,6 +102,15 @@ pub struct OrbHandle {
     inner: EguiEditorHandle,
     /// The window's way to the host, told of `set_parent` and `set_size` ([`HostProxy`]).
     route: Option<HostRoute>,
+    /// The smallest size the window takes (logical points, [`adjust_logical_min`]).
+    min: (f64, f64),
+}
+
+impl OrbHandle {
+    /// The handle of a window of egui's `inner` (an effect plugin's editor, task-351).
+    pub(crate) fn new(inner: EguiEditorHandle, route: Option<HostRoute>, min: (f64, f64)) -> Self {
+        OrbHandle { inner, route, min }
+    }
 }
 
 impl EditorHandle for OrbHandle {
@@ -168,7 +181,7 @@ impl EditorHandle for OrbHandle {
             let cur = window.size();
             let scale = cur.scale_factor;
             let l = new_size.cast::<f64>().to_logical(scale);
-            let (w, h) = adjust_logical((l.width, l.height));
+            let (w, h) = adjust_logical_min((l.width, l.height), self.min);
             // the host's size given back as it came (no round trip through logical points)
             let a = if (w, h) == (l.width, l.height) {
                 new_size
@@ -378,6 +391,7 @@ impl OrbEditor {
             handle: OrbHandle {
                 inner: s.handle,
                 route: handle_route,
+                min: (MIN_WINDOW_W as f64, MIN_WINDOW_H as f64),
             },
             window: s.window,
         })

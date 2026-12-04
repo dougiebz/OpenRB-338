@@ -378,7 +378,7 @@ such an entry like any other; `--check` skips it (it has nothing to recrypt) and
 that have an original, when `--orig` holds them. Written once, the entries of the 7 are not
 checked against an independent original: the reader of `tools/rbm.py` is the reference there.
 
-**The folder since 2026-11-26 (task-317).** 326 recrypted mods: `GreenMachine` and `SKYLINE` are
+**The folder on 2026-11-26 (task-317; 394 mods since 2026-12-01, task-353).** 326 recrypted mods then: `GreenMachine` and `SKYLINE` are
 new and have no original. `--keep` kept the 324 entries of the previous manifest and the two new
 ones are `"original": false` entries, so 9 entries have no original now and `--check` covers 317.
 
@@ -571,7 +571,7 @@ in the list (0x415A90), deletes it and shows message 500128050 (`sub_475C12`). [
 ### 11.5 Every song against rbhost: the songs manifest (task-129, 2026-10-29)
 
 The collection moved to `~/rb-songs/songs` (songs, read recursively: the top level and the
-`CaveysRebirthStuff` archive) and `~/rb-mods/mods` (326 recrypted mods since 2026-11-26; 324 on 2026-11-25; 320 on 2026-10-31; 311 on
+`CaveysRebirthStuff` archive) and `~/rb-mods/mods` (394 recrypted mods since 2026-12-01; 326 on 2026-11-26; 324 on 2026-11-25; 320 on 2026-10-31; 311 on
 2026-10-30; 171 on 2026-10-29, after the user removed DJ Turn's 8-Track.rbm; 172 before). The
 user asked (2026-10-29) that all songs be handled recursively.
 
@@ -597,7 +597,7 @@ The gated `songs` test (`crates/orb-cli/tests/thirdparty.rs`) renders every list
 `orb render --idle-blocks N --mod-dir ORB_THIRDPARTY_MODS_DIR --standard-kit` and requires the
 WAV's SHA-256 to equal the manifest's; a song file of the folder the manifest does not list fails
 it, and so does a run without `ORB_THIRDPARTY_MODS_DIR` when the manifest lists a song with a
-third-party mod (3054 of them), so a green run has compared all 5685. Regenerate the manifest when
+third-party mod (3489 of them), so a green run has compared all 6489. Regenerate the manifest when
 the collection changes.
 
 **Positions that wrap.** The reader adds the deltas in u32 (`docs/song_load.md` section 10), so
@@ -659,6 +659,29 @@ Result: **5685 rendered by rbhost, 0 skipped, all equal `orb render`**; 754 ReBi
 3.1, 485 of 3.2) and 4931 RBS (3879 of 4.2, 1040 of 4.1, 12 of 4.0); 3054 RBS play a mod, 135 mods
 in all (the two new mods are used by no song); 1877 RBS play the built-in kit, 1772 of them
 `Standard ReBirth`.
+
+**The run of 2026-12-01 (task-353).** The user changed both folders again.
+- Mods: 394 recrypted mods (326 before): 68 added, none removed, 77 now without an original
+  (the 9 of before and the 68 new, all `"original": false`; `--check` covers 317). 4 mods changed
+  their hash: `Maracatu`, `RB339Zam` and `SaturdayMorning` keep their files and slots (only the
+  container bytes changed), `CaveyRageRemix` went from a one-file stub to a full mod of 77 files.
+- Songs: 5685 files before, 12 gone from the folder, 819 new, so 6492 song files, 6492 distinct.
+  The 12 dropped entries: `CaveysRebirthStuff/Battle of the Best/Top 25/004/stock_cars.RBS`,
+  `.../005/Wax and Rain.RBS`, `.../TrancePack/Imaginary Empire.RBS`,
+  `CaveysRebirthStuff/ReBirth 2.x Songs/Pack34/brick wall.RBS`, `.../Pack47/Sunrise on Worlds
+  Unknown.rbs`, `propellerheads.se/2000/7/SJONdaMON-Chillin.rbs`,
+  `propellerheads.se/2001/10/MrSpliff-Acitek.rbs`, `MrSpliff-SleepinonE.rbs`,
+  `MrSpliff-SnarinRabbits.rbs`, `MrSpliff-XTCRithum.rbs`, `propellerheads.se/2001/7/Scriptiy-Diva.rbs`
+  and `rebirth.hyperreal.org/Transolution_Mystique.rbs`.
+- `thirdparty_songs.py --remote-dir t353` rendered 1149 songs: the 819 new (817 rendered, 2
+  skipped) and 330 whose content changed under the same path (329 rendered, 1 skipped:
+  `rebirth.hyperreal.org/System_Blue.RBS`, listed before, is skipped now). Of the 329 rendered
+  ones, 323 have a new render hash, 225 went from ReBirth 1.x (3.1 or 3.2) to RBS 4.2 and 184 changed their mod.
+- Result: **6489 rendered by rbhost, all equal `orb render`**; 3 skipped, songs rbhost cannot
+  render (`ReBirth 1.5 songs/BFish1.RBS`, `BFish2.RBS`, `rebirth.hyperreal.org/System_Blue.RBS`: the
+  engine answers 'K', out of memory); the test only lists them, it does not check orb on them.
+  909 ReBirth 1.x and 5580 RBS (4431 of 4.2, 1137 of 4.1, 12 of 4.0); 3489 RBS play a mod, 165
+  mods in all.
 
 **The run of 2026-10-29.** 1242 song files (a name containing `.rbs`), 1242 distinct:
 - 426 ReBirth 1.x (built-in kit) and 813 RBS: 436 of 4.2, 369 of 4.1, 8 of 4.0. 510 RBS play a

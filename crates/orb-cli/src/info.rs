@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use orb_engine::song::{Song as EngineSong, TICKS_PER_BAR};
+use rbs::json::position_name;
 use rbs::rb1x::{Block, Kind, Song1x};
 use serde_json::{Value, json};
 
@@ -40,10 +41,10 @@ pub struct SongFacts {
     pub bpm: f64,
     pub song_mode: bool,
     pub looping: bool,
-    /// The loop's first bar, counted from 0 as in `orb render --range`.
-    pub loop_start_bar: u32,
-    /// The loop's length in bars.
-    pub loop_bars: u32,
+    /// The loop's first tick (768 ticks a bar).
+    pub loop_start: u32,
+    /// The tick the loop ends at, exclusive (song-json's `end`).
+    pub loop_end: u32,
     pub shuffle: u8,
     /// The vintage sound model rather than ReBirth 2.0's.
     pub vintage: bool,
@@ -125,6 +126,9 @@ pub fn last_tick(ticks: impl IntoIterator<Item = u32>) -> Option<u32> {
     ticks.into_iter().max()
 }
 
+/// Ticks in a 32nd note, the unit of a song position.
+const TICKS_PER_32ND: u32 = 24;
+
 fn bars(ticks: u32) -> u32 {
     ticks / TICKS_PER_BAR
 }
@@ -149,8 +153,8 @@ impl SongFacts {
             song_mode: g.song_mode != 0,
             looping: g.loop_on != 0,
             bpm: g.tempo as f64 / 1000.0,
-            loop_start_bar: bars(g.loop_start),
-            loop_bars: bars(g.loop_end.saturating_sub(g.loop_start)),
+            loop_start: g.loop_start,
+            loop_end: g.loop_end,
             shuffle: g.shuffle,
             ..Self::of_source_no_events(s)
         }
@@ -190,8 +194,8 @@ impl SongFacts {
             bpm: s.glob.tempo as f64 / 1000.0,
             song_mode: s.glob.song_mode != 0,
             looping: s.glob.loop_on != 0,
-            loop_start_bar: bars(s.glob.loop_start),
-            loop_bars: bars(s.glob.loop_end.saturating_sub(s.glob.loop_start)),
+            loop_start: s.glob.loop_start,
+            loop_end: s.glob.loop_end,
             shuffle: s.glob.shuffle,
             vintage: at_least_4_2 && s.glob.vintage != 0,
             last_event_tick: None,
@@ -208,7 +212,40 @@ impl SongFacts {
         }
     }
 
-    /// The 1-based bar of the latest track event, `None` for a song with no events.
+    /// The loop's first bar counted from 0 (the web index's `loop_start_bar`, as in
+    /// `orb render --range`).
+    pub fn loop_start_bar(&self) -> u32 {
+        bars(self.loop_start)
+    }
+
+    /// The loop's length in bars.
+    pub fn loop_bars(&self) -> u32 {
+        bars(self.loop_end.saturating_sub(self.loop_start))
+    }
+
+    /// The loop's start as a song position, as song-json writes it ("1.1"). A loop point that
+    /// is not on a 32nd note (the file may hold one; song-json refuses such a loop) prints
+    /// floored to its 32nd.
+    pub fn loop_start_pos(&self) -> String {
+        position_name(self.loop_start / TICKS_PER_32ND)
+    }
+
+    /// The tick the loop ends at as a song position ("89.1"), exclusive; floored to its 32nd
+    /// like [`SongFacts::loop_start_pos`].
+    pub fn loop_end_pos(&self) -> String {
+        position_name(self.loop_end / TICKS_PER_32ND)
+    }
+
+    /// The position of the latest track event as song-json writes it ("87.4"), `None` for a
+    /// song with no events. A tick not on a 32nd note prints floored to its 32nd.
+    pub fn last_event(&self) -> Option<String> {
+        self.last_event_tick
+            .map(|t| position_name(t / TICKS_PER_32ND))
+    }
+
+    /// The 1-based bar of the latest track event, `None` for a song with no events. Only the
+    /// web index's format 1 still has it (`last_event_bar`); everything else shows
+    /// [`SongFacts::last_event`].
     pub fn last_event_bar(&self) -> Option<u32> {
         self.last_event_tick.map(|t| bars(t) + 1)
     }
@@ -230,8 +267,8 @@ impl SongFacts {
             bpm: g.tempo as f64 / 1000.0,
             song_mode: g.song_mode != 0,
             looping: g.loop_on != 0,
-            loop_start_bar: bars(g.loop_start),
-            loop_bars: bars(g.loop_end.saturating_sub(g.loop_start)),
+            loop_start: g.loop_start,
+            loop_end: g.loop_end,
             shuffle: g.shuffle,
             vintage: g.vintage != 0,
             last_event_tick: last_tick(engine.tracks.iter().flatten().map(|e| e.tick)),
@@ -357,7 +394,12 @@ pub fn to_text(file: &Path, f: &SongFacts, mod_res: &ModResolution) -> String {
     field(
         &mut o,
         "Loop",
-        &format!("{lp}, start bar {}, {} bars", f.loop_start_bar, f.loop_bars),
+        &format!(
+            "{lp}, {} to {} ({} bars)",
+            f.loop_start_pos(),
+            f.loop_end_pos(),
+            f.loop_bars()
+        ),
     );
     field(
         &mut o,
@@ -367,8 +409,7 @@ pub fn to_text(file: &Path, f: &SongFacts, mod_res: &ModResolution) -> String {
     field(
         &mut o,
         "Last event",
-        &f.last_event_bar()
-            .map_or("none".to_string(), |b| format!("bar {b}")),
+        &f.last_event().unwrap_or_else(|| "none".to_string()),
     );
     o
 }
@@ -377,9 +418,10 @@ pub fn to_text(file: &Path, f: &SongFacts, mod_res: &ModResolution) -> String {
 /// "rb1x"), `version` (a string), `title`, `text` (newlines as `\n`), `web_page`, `copyright`,
 /// `mod_name`, `mod_resolution` ("builtin", "file", "missing" or "not_checked"), `mod_file` (the
 /// path, else null), `mod_web`, `mod_ftp`, `tempo_bpm` (number), `shuffle` (number), `mode`
-/// ("song" or "pattern"), `loop_on` (bool), `loop_start_bar`, `loop_bars` (numbers), and
-/// `synth_sound` ("vintage" or "rebirth2"), `last_event_bar` (1-based bar of the latest track
-/// event, null when there are none) and `last_event_tick` (its tick, null likewise).
+/// ("song" or "pattern"), `loop_on` (bool), `loop_start` and `loop_end` (the loop as song-json
+/// positions, "1.1" and "89.1", the end exclusive), `loop_bars` (a number), `synth_sound`
+/// ("vintage" or "rebirth2"), `last_event` (the position of the latest track event, "87.4",
+/// null when there are none) and `last_event_tick` (its tick, null likewise).
 pub fn to_json(file: &Path, f: &SongFacts, mod_res: &ModResolution) -> Value {
     json!({
         "file": file.display().to_string(),
@@ -401,10 +443,11 @@ pub fn to_json(file: &Path, f: &SongFacts, mod_res: &ModResolution) -> Value {
         "shuffle": f.shuffle,
         "mode": if f.song_mode { "song" } else { "pattern" },
         "loop_on": f.looping,
-        "loop_start_bar": f.loop_start_bar,
-        "loop_bars": f.loop_bars,
+        "loop_start": f.loop_start_pos(),
+        "loop_end": f.loop_end_pos(),
+        "loop_bars": f.loop_bars(),
         "synth_sound": if f.vintage { "vintage" } else { "rebirth2" },
-        "last_event_bar": f.last_event_bar(),
+        "last_event": f.last_event(),
         "last_event_tick": f.last_event_tick,
     })
 }

@@ -94,7 +94,7 @@ fn sha256(b: &[u8]) -> String {
 }
 
 /// The interleaved int16 samples of a 16-bit stereo 44100 Hz FLAC.
-fn flac_samples(p: &Path) -> Result<Vec<i16>, Fail> {
+pub(crate) fn flac_samples(p: &Path) -> Result<Vec<i16>, Fail> {
     let bad = |e: String| fail(1, format!("{}: cannot read the FLAC: {e}", p.display()));
     let mut r = claxon::FlacReader::open(p).map_err(|e| bad(e.to_string()))?;
     let i = r.streaminfo();
@@ -109,17 +109,44 @@ fn flac_samples(p: &Path) -> Result<Vec<i16>, Fail> {
         .collect()
 }
 
-/// The interleaved int16 samples of a PCM WAV's `data` chunk.
-fn wav_samples(p: &Path, b: &[u8]) -> Result<Vec<i16>, Fail> {
+/// The interleaved int16 samples of a PCM WAV's `data` chunk: 16-bit stereo 44100 Hz, plain PCM
+/// or WAVE_FORMAT_EXTENSIBLE with the PCM subformat.
+pub(crate) fn wav_samples(p: &Path, b: &[u8]) -> Result<Vec<i16>, Fail> {
     let bad = |m: &str| fail(1, format!("{}: not a 16-bit PCM WAV: {m}", p.display()));
     if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
         return Err(bad("no RIFF/WAVE header"));
     }
     let mut at = 12;
+    let mut fmt_ok = false;
     while at + 8 <= b.len() {
         let len = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
         let body = &b[at + 8..(at + 8 + len).min(b.len())];
+        if &b[at..at + 4] == b"fmt " {
+            let u16_at = |o: usize| body.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
+            let rate = body
+                .get(4..8)
+                .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+            // PCM, or WAVE_FORMAT_EXTENSIBLE whose subformat GUID starts with the PCM tag 1
+            let pcm = match u16_at(0) {
+                Some(1) => true,
+                Some(0xFFFE) => u16_at(24) == Some(1),
+                _ => false,
+            };
+            if !pcm || (u16_at(2), u16_at(14)) != (Some(2), Some(16)) {
+                return Err(bad("not 16-bit stereo PCM"));
+            }
+            if rate != Some(44100) {
+                return Err(bad(&format!(
+                    "{} Hz, expected 44100",
+                    rate.map_or("no".into(), |r| r.to_string())
+                )));
+            }
+            fmt_ok = true;
+        }
         if &b[at..at + 4] == b"data" {
+            if !fmt_ok {
+                return Err(bad("no fmt chunk before the data"));
+            }
             return Ok(body
                 .as_chunks::<2>()
                 .0

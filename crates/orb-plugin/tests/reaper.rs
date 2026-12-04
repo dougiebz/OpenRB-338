@@ -24,14 +24,21 @@
 //! does not prevent. `open` exits 0 whatever REAPER's status, so a render counts when it wrote
 //! its files. A REAPER that hangs is found by its scratch `-cfgfile` path in `ps` and killed,
 //! and only that one ([`reapers_of`]). The measurements are in `docs/plugin.md` section 7.1.
+//!
+//! task-351: [`reaper_rebuilds_the_mixer_and_effects`] renders the test songs of
+//! `tests/songs/fx_chain` as projects that rebuild ReBirth's mixer and effects with the effect
+//! plugins (`reaper/chain.rs`) and compares them with `orb render` per bar (section 14.3).
 
 #[path = "reaper/cases.rs"]
 mod cases;
+#[path = "reaper/chain.rs"]
+mod chain;
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cases::{CASES, Case, Format, Timing};
@@ -102,8 +109,14 @@ fn target_dir() -> PathBuf {
         .unwrap_or_else(|| cases::crate_dir().join("../../target"))
 }
 
-/// Builds the bundles (`cargo xtask bundle orb-plugin --release`); their folder.
+/// Builds the bundles (`cargo xtask bundle orb-plugin --release`) once per test process (the
+/// render tests run in parallel, and two bundlings at once collide); their folder.
 fn bundles() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(bundle).clone()
+}
+
+fn bundle() -> PathBuf {
     let root = cases::crate_dir().join("../..");
     let status = Command::new(env!("CARGO"))
         .args(["xtask", "bundle", "orb-plugin", "--release"])
@@ -415,8 +428,27 @@ fn only_the_reaper_of_the_scratch_configuration_matches() {
 /// Renders the fixture of `c` for `f` with REAPER (`exe`) on a scratch resource folder,
 /// `target/reaper/<case>.<format>/`, and checks that it ran the fresh bundle.
 fn render(exe: &Path, bundles: &Path, k: &Keys, c: &Case, f: Format) -> Render {
+    let text = std::fs::read_to_string(cases::fixture_path(c, f)).unwrap();
     let id = format!("{}.{}", c.name, f.ext());
-    let dir = target_dir().join("reaper").join(&id);
+    let frames = (c.seconds * c.rate as f64).round() as usize;
+    render_project(exe, bundles, k, &id, c.name, &text, c.rate, frames)
+}
+
+/// Renders the project `text` with REAPER (`exe`) on a scratch resource folder,
+/// `target/reaper/<id>/` (the project `project/<name>.RPP`), and checks that it ran the fresh
+/// bundle at `rate` and that every file is `frames` long.
+#[allow(clippy::too_many_arguments)]
+fn render_project(
+    exe: &Path,
+    bundles: &Path,
+    k: &Keys,
+    id: &str,
+    name: &str,
+    text: &str,
+    rate: u32,
+    frames: usize,
+) -> Render {
+    let dir = target_dir().join("reaper").join(id);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("resources")).unwrap();
     std::fs::create_dir_all(dir.join("project")).unwrap();
@@ -424,8 +456,8 @@ fn render(exe: &Path, bundles: &Path, k: &Keys, c: &Case, f: Format) -> Render {
     let (res, proj) = (dir.join("resources"), dir.join("project"));
     let ini = res.join("reaper.ini");
     std::fs::write(&ini, reaper_ini(bundles, k)).unwrap();
-    let rpp = proj.join(format!("{}.RPP", c.name));
-    std::fs::copy(cases::fixture_path(c, f), &rpp).unwrap();
+    let rpp = proj.join(format!("{name}.RPP"));
+    std::fs::write(&rpp, text).unwrap();
     let log = dir.join("plugin.log");
     let t0 = Instant::now();
     if let Err(e) = run_hidden(exe, &ini, &rpp, &log, RENDER_TIMEOUT) {
@@ -439,9 +471,7 @@ fn render(exe: &Path, bundles: &Path, k: &Keys, c: &Case, f: Format) -> Render {
     );
     eprintln!("{id}: rendered in {:.1} s", t0.elapsed().as_secs_f64());
     // the copy that ran: every activation is the fresh bundle's library, at the project's rate
-    let lib = bundles
-        .join(format!("OpenRB-338.{}", f.ext()))
-        .join("Contents/MacOS/OpenRB-338");
+    let lib = bundles.join("OpenRB-338.vst3/Contents/MacOS/OpenRB-338");
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     let activations: Vec<(&str, u32)> = text.lines().filter_map(parse_loaded_from).collect();
     assert!(
@@ -449,13 +479,13 @@ fn render(exe: &Path, bundles: &Path, k: &Keys, c: &Case, f: Format) -> Render {
         "{id}: the plugin was never activated (no activation line in {})",
         log.display()
     );
-    for (path, rate) in activations {
+    for (path, act_rate) in activations {
         assert_eq!(
             Path::new(path).canonicalize().ok().as_deref(),
             Some(lib.as_path()),
             "{id}: REAPER ran another copy of the plugin: {path}"
         );
-        assert_eq!(rate, c.rate, "{id}: the activation's rate");
+        assert_eq!(act_rate, rate, "{id}: the activation's rate");
     }
     // REAPER kept the scratch configuration's path, and its scan found one OpenRB-338 (the cache
     // names the file, not its folder)
@@ -464,29 +494,39 @@ fn render(exe: &Path, bundles: &Path, k: &Keys, c: &Case, f: Format) -> Render {
     let line = kept.lines().find(|l| l.starts_with(&format!("{key}=")));
     let want = format!("{key}={}", bundles.display());
     assert_eq!(line, Some(want.as_str()), "{}", ini.display());
-    // an entry: a VST cache line `<file>=<time>,<id>,<name>`
-    let (cache, entry) = (k.vst_cache, "OpenRB_338.vst3=");
+    // an entry: a VST cache line `<file>=<time>,<id>,<name>`; since task-351 the file holds
+    // five classes, which REAPER 7.86 lists as a shell line `OpenRB_338.vst3=<time>,0,<SHELL>`
+    // and a line `OpenRB_338.vst3<<id>=...` per class
+    let cache = k.vst_cache;
     let text = std::fs::read_to_string(res.join(cache)).unwrap_or_default();
-    let found = text
+    let lines: Vec<&str> = text
         .lines()
         .filter(|l| l.starts_with("OpenRB") || l.starts_with("[OpenRB"))
+        .collect();
+    let shell = lines
+        .iter()
+        .filter(|l| l.starts_with("OpenRB_338.vst3=") && l.ends_with(",<SHELL>"))
+        .count();
+    let classes = lines
+        .iter()
+        .filter(|l| l.starts_with("OpenRB_338.vst3<"))
         .count();
     assert!(
-        found == 1 && text.contains(entry),
-        "{id}: {cache} lists {found} OpenRB-338 entries"
+        shell == 1 && classes == 5 && lines.len() == 6,
+        "{id}: {cache} lists {} OpenRB-338 entries: {lines:?}",
+        lines.len()
+    );
+    assert!(
+        text.contains("1476801187{EFAB08AFB39D43998A803DC1F84ED3D6,OpenRB-338 (OpenRB-338)"),
+        "{id}: the instrument's class in {cache}"
     );
     let mut files = BTreeMap::new();
     for e in std::fs::read_dir(proj.join("out")).unwrap() {
         let p = e.unwrap().path();
         let name = p.file_stem().unwrap().to_string_lossy().into_owned();
-        let (rate, s) = read_wav(&p);
-        assert_eq!(rate, c.rate, "{}", p.display());
-        assert_eq!(
-            s.len(),
-            2 * (c.seconds * c.rate as f64).round() as usize,
-            "{}: the rendered length",
-            p.display()
-        );
+        let (file_rate, s) = read_wav(&p);
+        assert_eq!(file_rate, rate, "{}", p.display());
+        assert_eq!(s.len(), 2 * frames, "{}: the rendered length", p.display());
         files.insert(name, s);
     }
     Render { dir, files }
@@ -880,4 +920,354 @@ fn a_hung_reaper_is_killed_and_fails_the_run() {
         "the REAPER of {} is still running",
         ini.display()
     );
+}
+
+/// task-351's test songs (`tests/songs/fx_chain`).
+const CHAIN_SONGS: [&str; 3] = ["fx_inserts", "fx_delay", "fx_master_comp"];
+
+/// The per-bar limits of the rebuilt chain's difference from `orb render` (task-351, measured
+/// in REAPER 7.86, docs/plugin.md 14.3): the largest bars are fx_inserts' bar 1 (RMS 0.0061,
+/// the PCF plugin settled longer than the instrument's PCF) and bar 3 (peak 0.254, the effects'
+/// 16-block update at another phase than ReBirth's when a setting changes); a chain that is
+/// wrong (REAPER's default pan law, an effect missing, the master's Compressor not linked) is
+/// 0.007 to 0.15 RMS.
+const CHAIN_RMS: f32 = 0.01;
+const CHAIN_PEAK: f32 = 0.3;
+
+/// The difference of two interleaved stereo signals over `bar`-frame bars: per bar, the peak
+/// and the RMS of the difference (both channels).
+fn per_bar(got: &[f32], want: &[f32], bar: usize) -> Vec<(f32, f32)> {
+    let n = got.len().min(want.len()) / 2;
+    (0..n.div_ceil(bar))
+        .map(|b| {
+            let (a, e) = (b * bar, ((b + 1) * bar).min(n));
+            let mut peak = 0f32;
+            let mut sum = 0f64;
+            for i in 2 * a..2 * e {
+                let d = got[i] - want[i];
+                peak = peak.max(d.abs());
+                sum += (d as f64) * (d as f64);
+            }
+            (peak, (sum / (2 * (e - a)) as f64).sqrt() as f32)
+        })
+        .collect()
+}
+
+/// task-351: each test song as a REAPER project that rebuilds ReBirth's mixer and effects from
+/// the instrument's per-device outputs and the effect plugins (`tools/reaper_chain.py`,
+/// `tests/reaper/chain.rs`), rendered by REAPER and compared with `orb render --idle-blocks 256`
+/// of the song (the instrument settles 256 blocks), per bar, within [`CHAIN_RMS`] and
+/// [`CHAIN_PEAK`] (`docs/plugin.md` section 14).
+#[test]
+fn reaper_rebuilds_the_mixer_and_effects() {
+    let Some(exe) = std::env::var_os("ORB_REAPER").filter(|v| !v.is_empty()) else {
+        eprintln!("skipped: set ORB_REAPER to the REAPER executable to run the REAPER renders");
+        return;
+    };
+    let Some(k) = keys() else {
+        eprintln!("skipped: the REAPER render test knows REAPER's settings on macOS only");
+        return;
+    };
+    let exe = PathBuf::from(exe);
+    let bundles = bundles();
+    let mut renderer = orb_cli::render::Renderer::new(Default::default());
+    let mut bad = Vec::new();
+    for name in CHAIN_SONGS {
+        let path = cases::crate_dir().join(format!("../../tests/songs/fx_chain/songs/{name}.rbs"));
+        let bytes = std::fs::read(&path).unwrap();
+        let p = chain::project(&bytes, false).unwrap();
+        let id = format!("chain.{name}");
+        let r = render_project(&exe, &bundles, &k, &id, name, &p.rpp, chain::RATE, p.frames);
+        let song = instance::parse_song(&bytes).unwrap();
+        let want: Vec<f32> = renderer
+            .render(name, &song, chain::IDLE_BLOCKS)
+            .unwrap()
+            .iter()
+            .map(|&s| s as f32 / 32768.0)
+            .collect();
+        let got = r.get("Master");
+        assert_eq!(got.len(), want.len(), "{name}: the length");
+        let bar = (chain::RATE as f64 * 240.0 / p.tempo).round() as usize;
+        for (b, (pk, rms)) in per_bar(got, &want, bar).into_iter().enumerate() {
+            eprintln!("{name}: bar {}: peak {pk:.5} rms {rms:.6}", b + 1);
+            if rms > CHAIN_RMS || pk > CHAIN_PEAK {
+                bad.push(format!("{name} bar {}: peak {pk} rms {rms}", b + 1));
+            }
+        }
+        eprintln!(
+            "{name}: the export's peak {:.4}, REAPER's {:.4}",
+            peak(&want),
+            peak(got)
+        );
+    }
+    assert!(
+        bad.is_empty(),
+        "bars beyond rms {CHAIN_RMS} or peak {CHAIN_PEAK}: {bad:?}"
+    );
+}
+
+/// The chain projects (task-351) are made without REAPER: each test song gives a project with
+/// the instrument, four device tracks with the inserts in ReBirth's order, one Delay on a bus
+/// with a post-fader send from each device track, and the master compressor; the gains' volume
+/// and pan give the sides back under REAPER's balance.
+#[test]
+fn the_chain_projects_are_made() {
+    for name in CHAIN_SONGS {
+        let path = cases::crate_dir().join(format!("../../tests/songs/fx_chain/songs/{name}.rbs"));
+        let p = chain::project(&std::fs::read(&path).unwrap(), false).unwrap();
+        assert_eq!(p.frames, 4 * 88_200, "{name}: 4 bars at 120 BPM");
+        let count = |s: &str| p.rpp.matches(s).count();
+        assert_eq!(count("<TRACK\n"), 6, "{name}");
+        assert_eq!(count("VST3i: OpenRB-338 (OpenRB-338)"), 1, "{name}");
+        for (fx, n) in [
+            ("Distortion", 4),
+            ("PCF", 4),
+            ("Delay", 1),
+            ("Compressor", 5),
+        ] {
+            assert_eq!(count(&format!("VST3: OpenRB-338 {fx} ")), n, "{name}: {fx}");
+        }
+        // the send bus: the four device tracks (1..4) send to it after their fader and pan
+        let bus = &p.rpp[p.rpp.find("NAME \"Delay\"").unwrap()..];
+        for t in 1..=4 {
+            assert!(
+                bus.contains(&format!("AUXRECV {t} 0 ")),
+                "{name}: the send of track {t}"
+            );
+        }
+        assert!(
+            bus.find("VST3: OpenRB-338 Delay ").is_some(),
+            "{name}: the bus's Delay"
+        );
+        // in the first device track (the master's compressor comes before the tracks)
+        let track = &p.rpp[p.rpp.find("NAME \"303-1\"").unwrap()..];
+        let order: Vec<usize> = ["Distortion", "PCF", "Compressor"]
+            .iter()
+            .map(|fx| track.find(&format!("VST3: OpenRB-338 {fx} ")).unwrap())
+            .collect();
+        assert!(order.is_sorted(), "{name}: the inserts' order");
+        assert!(p.rpp.contains("PANMODE 0\n") && p.rpp.contains("PANLAW 1\n"));
+    }
+    // REAPER 3.x balance: the far side is scaled by 1 - |pan|
+    for g in [[0.3f32, 0.1], [0.1, 0.3], [0.2, 0.2]] {
+        let (v, pan) = chain::volume_pan(g);
+        let (l, r) = if pan < 0.0 {
+            (v, v * (1.0 + pan))
+        } else {
+            (v * (1.0 - pan), v)
+        };
+        assert!(
+            (l - g[0] as f64).abs() < 1e-9 && (r - g[1] as f64).abs() < 1e-9,
+            "{g:?}"
+        );
+    }
+}
+
+/// A float32 stereo WAV of `x` (both sides) at `rate`.
+fn write_wav(path: &Path, rate: u32, x: &[f32]) {
+    let data = (x.len() * 8) as u32;
+    let mut d = Vec::new();
+    d.extend(b"RIFF");
+    d.extend((36 + data).to_le_bytes());
+    d.extend(b"WAVEfmt ");
+    d.extend(16u32.to_le_bytes());
+    d.extend(3u16.to_le_bytes());
+    d.extend(2u16.to_le_bytes());
+    d.extend(rate.to_le_bytes());
+    d.extend((rate * 8).to_le_bytes());
+    d.extend(8u16.to_le_bytes());
+    d.extend(32u16.to_le_bytes());
+    d.extend(b"data");
+    d.extend(data.to_le_bytes());
+    for v in x {
+        d.extend(v.to_le_bytes());
+        d.extend(v.to_le_bytes());
+    }
+    std::fs::write(path, d).unwrap();
+}
+
+/// task-351, the user's check of 2026-12-02 (the PCF inaudible in their REAPER at 48 kHz): at
+/// 44.1 and 48 kHz each effect plugin on a track that plays a saw (a WAV item, REAPER's
+/// 512-frame blocks, the transport rolling from 0 at 120 BPM) gives what the plugin's process
+/// side gives in-process driven the same way, and changes the saw: the PCF at its defaults and
+/// with its knobs moved, the distortion, the delay and the compressor (stereo-linked too).
+#[test]
+fn reaper_runs_the_effects_at_each_rate() {
+    use orb_plugin::fx::{Effect, FxCore, FxShared};
+    let Some(exe) = std::env::var_os("ORB_REAPER").filter(|v| !v.is_empty()) else {
+        eprintln!("skipped: set ORB_REAPER to the REAPER executable to run the REAPER renders");
+        return;
+    };
+    let Some(k) = keys() else {
+        eprintln!("skipped: the REAPER render test knows REAPER's settings on macOS only");
+        return;
+    };
+    let exe = PathBuf::from(exe);
+    let bundles = bundles();
+    let defaults =
+        |e: Effect| -> Vec<i32> { e.params().iter().map(|f| f.spec.default as i32).collect() };
+    let set = |e: Effect, mut v: Vec<i32>, edits: &[(&str, i32)]| -> Vec<i32> {
+        for (id, x) in edits {
+            let i = e.params().iter().position(|f| f.id == *id).unwrap();
+            v[i] = *x;
+        }
+        v
+    };
+    let cases: Vec<(&str, Effect, Vec<i32>)> = vec![
+        ("pcf_default", Effect::Pcf, defaults(Effect::Pcf)),
+        (
+            "pcf_moved",
+            Effect::Pcf,
+            set(
+                Effect::Pcf,
+                defaults(Effect::Pcf),
+                &[
+                    ("pcf.frequency", 0),
+                    ("pcf.amount", 127),
+                    ("pcf.decay", 127),
+                    ("pcf.resonance", 72),
+                ],
+            ),
+        ),
+        ("dist", Effect::Distortion, defaults(Effect::Distortion)),
+        ("delay", Effect::Delay, defaults(Effect::Delay)),
+        ("comp", Effect::Compressor, defaults(Effect::Compressor)),
+        (
+            "comp_linked",
+            Effect::Compressor,
+            set(
+                Effect::Compressor,
+                defaults(Effect::Compressor),
+                &[("comp.link", 1)],
+            ),
+        ),
+    ];
+    let dir = target_dir().join("reaper");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let secs = 3usize;
+    let mut bad = Vec::new();
+    // each case's loudness over 50 ms windows, by rate
+    let mut loudness: BTreeMap<(u32, &str), Vec<f64>> = BTreeMap::new();
+    for rate in [44_100u32, 48_000] {
+        let n = rate as usize * secs;
+        // a 110 Hz saw with a slow swell, loud enough for the compressor
+        let period = rate as f32 / 110.0;
+        let saw: Vec<f32> = (0..n)
+            .map(|i| {
+                let s = (i as f32 % period) / period * 2.0 - 1.0;
+                s * (0.3 + 0.5 * (i as f32 / rate as f32 * 1.3).sin().abs())
+            })
+            .collect();
+        let wav = dir.join(format!("saw_{rate}.wav"));
+        write_wav(&wav, rate, &saw);
+        let item = format!(
+            "    <ITEM\n      POSITION 0\n      LENGTH {secs}\n      <SOURCE WAVE\n        \
+             FILE \"{}\"\n      >\n    >\n",
+            wav.display()
+        );
+        let mut tracks = String::new();
+        // the dry track first, then a track per case
+        type Track<'a> = (&'a str, Option<(Effect, &'a Vec<i32>)>);
+        let mut all: Vec<Track> = vec![("dry", None)];
+        all.extend(cases.iter().map(|(name, e, v)| (*name, Some((*e, v)))));
+        for (name, fx) in &all {
+            tracks.push_str(&format!(
+                "  <TRACK\n    NAME \"{name}\"\n    SEL 1\n    NCHAN 2\n"
+            ));
+            if let Some((e, v)) = fx {
+                let mut b = chain::effect_state(*e, v);
+                b.push_str("      WAK 0 0\n");
+                tracks.push_str(&chain::fx_chain("FXCHAIN", &[b]));
+            }
+            tracks.push_str(&item);
+            tracks.push_str("  >\n");
+        }
+        let rpp = format!(
+            "<REAPER_PROJECT 0.1 \"7.86/macOS-arm64\" 0\n  SAMPLERATE {rate} 1 0\n  \
+             TEMPO 120 4 4\n  \
+             RENDER_FILE \"out\"\n  RENDER_PATTERN \"$track\"\n  RENDER_FMT 0 2 {rate}\n  \
+             RENDER_1X 0\n  RENDER_RANGE 0 0 {secs} 0 0\n  RENDER_RESAMPLE 3 0 1\n  \
+             RENDER_ADDTOPROJ 0\n  RENDER_STEMS 1\n  RENDER_DITHER 0\n  <RENDER_CFG\n    \
+             ZXZhdyAAAA==\n  >\n{tracks}>\n"
+        );
+        let id = format!("rates.{rate}");
+        let r = render_project(&exe, &bundles, &k, &id, "rates", &rpp, rate, n);
+        let dry = r.get("dry");
+        for (name, e, v) in &cases {
+            let got = r.get(name);
+            // in-process: REAPER's 512-frame calls, rolling from 0 at 120 BPM
+            let mut values = [0i32; orb_plugin::fx::MAX_PARAMS];
+            values[..v.len()].copy_from_slice(v);
+            let mut core = FxCore::new(*e, rate, &values, Arc::new(FxShared::default()));
+            let (mut l, mut rr) = (saw.clone(), saw.clone());
+            let mut pos = 0;
+            while pos < n {
+                let end = (pos + 512).min(n);
+                let t = HostTransport {
+                    playing: true,
+                    tempo: Some(120.0),
+                    pos_beats: Some(pos as f64 * 2.0 / rate as f64),
+                };
+                core.process(&mut l[pos..end], &mut rr[pos..end], &values, &t);
+                pos = end;
+            }
+            let want: Vec<f32> = l.iter().zip(&rr).flat_map(|(a, b)| [*a, *b]).collect();
+            // REAPER compensates the reported latency: its frame j is the plugin's j + latency
+            let lat = core.latency() as usize;
+            let worst = got[..2 * (n - lat)]
+                .iter()
+                .zip(&want[2 * lat..])
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, f32::max);
+            // the effect changes the saw: the difference from the dry track against the dry
+            let (mut d2, mut p2) = (0f64, 0f64);
+            for j in (rate as usize / 2)..n - lat {
+                let x = dry[2 * j] as f64;
+                d2 += (got[2 * j] as f64 - x).powi(2);
+                p2 += x * x;
+            }
+            let change = (d2 / p2).sqrt();
+            let w = rate as usize / 20;
+            let env = (10..(n - lat) / w)
+                .map(|k| {
+                    let s = &got[2 * k * w..2 * (k + 1) * w];
+                    (s.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / s.len() as f64).sqrt()
+                })
+                .collect();
+            loudness.insert((rate, name), env);
+            eprintln!(
+                "{rate} {name}: latency {lat}, against in-process {worst:e}, change {change:.3}"
+            );
+            if worst > 1e-6 || change < 0.05 {
+                bad.push(format!("{rate} {name}: {worst:e}, change {change}"));
+            }
+        }
+    }
+    // the same effect at both rates: the loudness follows (the PCF's clock at the host's
+    // position, which ran at 44100/48000 of it at 48 kHz before the fix)
+    for (name, _, _) in &cases {
+        let (a, b) = (&loudness[&(44_100, *name)], &loudness[&(48_000, *name)]);
+        let c = correlation(a, b);
+        eprintln!("{name}: the loudness at 48 kHz against 44.1 kHz: correlation {c:.4}");
+        if c < 0.95 {
+            bad.push(format!("{name}: the loudness's correlation {c}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// The correlation of two series over their common length.
+fn correlation(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len().min(b.len());
+    let (a, b) = (&a[..n], &b[..n]);
+    let ma = a.iter().sum::<f64>() / n as f64;
+    let mb = b.iter().sum::<f64>() / n as f64;
+    let (mut sab, mut saa, mut sbb) = (0.0, 0.0, 0.0);
+    for (x, y) in a.iter().zip(b) {
+        sab += (x - ma) * (y - mb);
+        saa += (x - ma).powi(2);
+        sbb += (y - mb).powi(2);
+    }
+    sab / (saa * sbb).sqrt()
 }

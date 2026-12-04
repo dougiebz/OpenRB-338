@@ -38,7 +38,7 @@ mod merge_tests;
 #[cfg(test)]
 mod tests;
 
-use crate::frame::Devices;
+use crate::frame::{Devices, Fault};
 use crate::song::{self, Device, Globals};
 
 /// `0x186A0` at 0x1001431B: the nodes of the DLL's event pool.
@@ -817,6 +817,13 @@ pub struct Sequencer {
     pub revision: u64,
     /// Not in the original: the merges that moved recorded events into the tracks.
     pub merges: u64,
+    /// Not in the original (task-347): the song stops where it would wrap at the loop end (the
+    /// web page's radio mode) instead of going on from the loop start. Off by default; not part
+    /// of the song.
+    pub stop_at_loop_end: bool,
+    /// Not in the original (task-347): the loop ends [`Sequencer::stop_at_loop_end`] stopped the
+    /// song at, counted.
+    pub loop_ends: u32,
     /// Not in the original: the merge's new nodes ([`MergeBuf`]).
     buf: MergeBuf,
 }
@@ -846,6 +853,8 @@ impl Default for Sequencer {
             },
             revision: 0,
             merges: 0,
+            stop_at_loop_end: false,
+            loop_ends: 0,
             buf: MergeBuf::default(),
         }
     }
@@ -924,9 +933,13 @@ impl Sequencer {
     /// which is this song's whenever it renders. Returns whether it reached the step loop,
     /// whose tempo argument it stores in a local at 0x1001F3B3 (`esp+0x34`, the address of
     /// [`crate::frame::Frame::stack_word`]).
-    pub fn tick(&mut self, devices: &mut Devices) -> bool {
+    ///
+    /// A step that divides by zero ([`crate::frame::Fault::PatternZeroLength`]) is `Err`: the
+    /// original's exception leaves the clock before the last tick is stored (0x1001F479), with
+    /// the position and the track events already advanced, so the next block steps again.
+    pub fn tick(&mut self, devices: &mut Devices) -> Result<bool, Fault> {
         if !self.playing() {
-            return false;
+            return Ok(false);
         }
         let tempo = self.globals.tempo as i32;
         // 0x1001EF51: fild tempo; fmul; fld pos; fadd st, st(1)
@@ -945,6 +958,15 @@ impl Sequencer {
                     if self.globals.byte2 != 0 {
                         self.merge_all(le.wrapping_sub(1));
                     }
+                    if self.stop_at_loop_end {
+                        // not in the original (task-347): the song ends here, at the block that
+                        // would wrap, after the same record merge: stopped (the devices let go)
+                        // and located to the loop start, so that a Play plays the loop again
+                        self.loop_ends = self.loop_ends.wrapping_add(1);
+                        self.halt(devices);
+                        self.locate(self.globals.loop_start as i32, devices);
+                        return Ok(false);
+                    }
                     let ls = self.globals.loop_start as i32;
                     // 0x1001F135: fld pos; fild (start - end); faddp
                     self.pos += ls.wrapping_sub(le) as f64;
@@ -957,17 +979,18 @@ impl Sequencer {
                 // 0x1001F35F: pos > 767231
                 if self.pos > SONG_END {
                     self.song_end(devices);
-                    return false;
+                    return Ok(false);
                 }
             }
             let sp = shuffled(t, self.globals.shuffle);
             let tempo = self.globals.tempo as i32;
-            devices.for_each(|d| d.step(t, sp, tempo));
+            devices.step_all(t, sp, tempo)?;
+            // 0x1001F479
             self.last_tick = t;
-            return true;
+            return Ok(true);
         }
         self.last_tick = t;
-        false
+        Ok(false)
     }
 
     /// 0x1001F484: record off (`sub_10021194(0)`, with its merge and chase), the host is told

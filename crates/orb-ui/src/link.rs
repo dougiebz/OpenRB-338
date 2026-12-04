@@ -222,6 +222,9 @@ fn layout(row: usize) -> (usize, usize, usize) {
     }
 }
 
+/// How many dropped waiting song ids the link remembers ([`Link::clear_next`]).
+const DROPPED_KEPT: usize = 4;
+
 /// The bytes of a cleared 303 step: note 0, no flags, rest on (`Step303::default`).
 const CLEAR_303_STEP: [u8; 6] = [0, 0, 0, 0, 0, 1];
 
@@ -491,6 +494,25 @@ pub struct Link {
     /// A pattern written into the mirror whose message waits until the engine no longer plays
     /// it ([`Link::set_pattern_unplayed`]).
     deferred: Option<Deferred>,
+    /// The waiting song sent ([`Link::queue_next`]): the player starts it by itself at the
+    /// loop end (task-354).
+    next: Option<NextSong>,
+    /// The player generation of a started waiting song that did not become the open song
+    /// ([`Link::refuse_next`]): its tracks are never taken as the open song's.
+    refused: Option<u32>,
+    /// The ids of the waiting songs the page dropped ([`Link::clear_next`]) before the snapshots
+    /// showed it started: the drop may reach the player after the start (then it is a no-op), so
+    /// a later `next_started` of such an id is refused as well ([`Link::refresh_tracks`]). Ids are
+    /// never reused, so a stale value matches no other song.
+    dropped: Vec<u32>,
+}
+
+/// A waiting song the player was sent ([`Command::Next`]): what [`Link::next_started`] needs
+/// to make it the open song once the player has started it.
+struct NextSong {
+    id: u32,
+    kit: Option<Arc<SampleSet>>,
+    loaded: [Vec<TrackEvent>; 9],
 }
 
 /// Pattern `pattern` of row `row` was written by [`Link::set_pattern_unplayed`] when the engine
@@ -581,6 +603,9 @@ impl Link {
             saved: None,
             shown_gr: None,
             deferred: None,
+            next: None,
+            refused: None,
+            dropped: Vec::new(),
         }
     }
 
@@ -797,6 +822,13 @@ impl Link {
     ) -> Result<(), LoadRefused> {
         let engine = self.player.build(song, samples.clone())?;
         self.queue_song(engine, samples, panel);
+        self.show_song(song, panel);
+        Ok(())
+    }
+
+    /// The panel made new with `song`'s values and pattern arrays, as [`Link::load`] and
+    /// [`Link::next_started`] show a song the player has.
+    fn show_song(&mut self, song: &Song, panel: &mut Panel) {
         let g = &song.globals;
         *panel = Panel::new();
         let t = &mut panel.transport;
@@ -840,7 +872,100 @@ impl Link {
         }
         self.fill_views(panel);
         self.flush_marked();
+    }
+
+    /// Sends `song` with `samples` as the waiting song `id` ([`Command::Next`], task-354): the
+    /// player starts it by itself when the playing song stops at its loop end, and
+    /// [`Link::next_started`] then makes it the open song. It replaces a waiting song sent
+    /// before. A song the node pool refuses is not sent.
+    pub fn queue_next(
+        &mut self,
+        id: u32,
+        song: &Song,
+        samples: Option<Arc<SampleSet>>,
+    ) -> Result<(), LoadRefused> {
+        let engine = self.player.build(song, samples.clone())?;
+        let loaded = std::array::from_fn(|t| engine.frame.seq.events(t).to_vec());
+        // an id that was dropped is a new song now
+        if let Some(i) = self.dropped.iter().position(|&d| d == id) {
+            self.dropped.remove(i);
+        }
+        self.backlog.push_back(Command::Next { id, song: engine });
+        self.flush();
+        self.next = Some(NextSong {
+            id,
+            kit: samples,
+            loaded,
+        });
         Ok(())
+    }
+
+    /// The id of the waiting song sent ([`Link::queue_next`]) and not started or dropped yet.
+    pub fn next_waiting(&self) -> Option<u32> {
+        self.next.as_ref().map(|n| n.id)
+    }
+
+    /// Drops the waiting song ([`Command::NextClear`]), if one was sent.
+    pub fn clear_next(&mut self) {
+        if let Some(n) = self.next.take() {
+            // the player may have started it since the page last looked: the clear is then a
+            // no-op, so its tracks are refused here, as [`Link::refuse_next`] does
+            let s = *self.player.snapshot();
+            if s.next_started == n.id {
+                self.refused = Some(s.next_generation);
+            } else {
+                // a few at most: the oldest goes first
+                if self.dropped.len() == DROPPED_KEPT {
+                    self.dropped.remove(0);
+                }
+                self.dropped.push(n.id);
+            }
+            self.backlog.push_back(Command::NextClear);
+            self.flush();
+        }
+    }
+
+    /// Whether the player has started the waiting song (the snapshot's
+    /// [`Snapshot::next_started`] is its id): then `song`, the song it was built from, is the
+    /// open song, as [`Link::load`] would make it, but nothing is sent (the player plays it
+    /// already) and the panel takes the engine's values from the next snapshots.
+    pub fn next_started(&mut self, song: &Song, panel: &mut Panel) -> bool {
+        let s = *self.player.snapshot();
+        let Some(n) = self.next.take_if(|n| n.id == s.next_started) else {
+            return false;
+        };
+        // The player plays the new song already: the panel's events not forwarded yet and the
+        // commands not sent yet were meant for the old song, so they are dropped rather than
+        // sent to the new one. (Commands sent before the switch that the player applies after
+        // it do reach the new song; the panel then shows the engine's values, as for any
+        // command.)
+        panel.events.clear();
+        self.backlog.clear();
+        self.deferred = None;
+        self.kit = n.kit;
+        self.loaded = n.loaded;
+        self.loaded_at = None;
+        self.recorded_at = None;
+        self.saved = None;
+        // the started song's generation; an older refusal or drop does not apply to it
+        self.tracks_from = s.next_generation;
+        if self.refused == Some(s.next_generation) {
+            self.refused = None;
+        }
+        self.dropped.clear();
+        self.show_song(song, panel);
+        true
+    }
+
+    /// The player started the waiting song, but it does not become the open song (the page
+    /// opened another one meanwhile, or the open song was edited: task-354's review): the link
+    /// forgets it, and its tracks, which the player publishes under its own generation
+    /// ([`Snapshot::next_generation`]), are never taken as the open song's
+    /// ([`Link::refresh_tracks`]), so Save and a reload keep the open song's tracks.
+    pub fn refuse_next(&mut self) {
+        if self.next.take().is_some() {
+            self.refused = Some(self.player.snapshot().next_generation);
+        }
     }
 
     /// The open song built again for a new audio worklet ([`Port::reconnect`], task-329):
@@ -1277,9 +1402,27 @@ impl Link {
         if !self.player.records() {
             return;
         }
+        let s = *self.player.snapshot();
+        // a dropped waiting song started after all: the drop came too late
+        if let Some(i) = self.dropped.iter().position(|&d| d == s.next_started)
+            && s.next_started != 0
+        {
+            self.refused = Some(s.next_generation);
+            self.dropped.remove(i);
+        }
         let t = self.player.tracks();
         let at = Some((t.generation, t.revision));
-        if t.generation >= self.tracks_from && at != self.loaded_at {
+        // the player started the waiting song and the page has not yet adopted or refused it
+        // ([`Link::next_started`], [`Link::refuse_next`]): its tracks are not the open song's
+        // yet, and a Save in this frame (`App::song_for_save`) must not take them
+        let undecided = s.next_started != 0
+            && s.next_generation == t.generation
+            && self.next.as_ref().is_some_and(|n| n.id == s.next_started);
+        if t.generation >= self.tracks_from
+            && !undecided
+            && Some(t.generation) != self.refused
+            && at != self.loaded_at
+        {
             self.loaded = std::array::from_fn(|i| t.events[i].to_vec());
             self.loaded_at = at;
             if t.merges > 0 {

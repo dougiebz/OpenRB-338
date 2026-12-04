@@ -110,6 +110,46 @@ pub fn paint(ui: &Ui, avail: Rect, view: &View, size: Vec2) {
     painter.rect_filled(unit, 0.0, SEAM);
 }
 
+/// Paints the desk over `avail` around one section of the panel at `section` (an effect
+/// plugin's editor, task-351): the gradient, the tile, the vignette and a soft shadow on every
+/// side of the section, with the panel's seam color under it.
+pub fn paint_section(ui: &Ui, avail: Rect, section: Rect) {
+    let painter = ui.painter();
+    let mut m = Mesh::default();
+    for (p, c) in [
+        (avail.left_top(), DESK_TOP),
+        (avail.right_top(), DESK_TOP),
+        (avail.right_bottom(), DESK_BOTTOM),
+        (avail.left_bottom(), DESK_BOTTOM),
+    ] {
+        m.colored_vertex(p, c);
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(m));
+    if let Some(part) = art::part("desk_tile") {
+        let tex = part_texture(
+            ui.ctx(),
+            part.uri,
+            part.svg,
+            Vec2::splat(TILE),
+            Vec2::splat(TILE),
+            TextureOptions::LINEAR_REPEAT,
+        );
+        if let Some(tex) = tex {
+            let mut m = Mesh::with_texture(tex.id);
+            let uv = Rect::from_min_max(Pos2::ZERO, (avail.size() / TILE).to_pos2());
+            m.add_rect_with_uv(avail, uv, Color32::WHITE);
+            painter.add(Shape::mesh(m));
+        }
+    }
+    painter.add(Shape::mesh(vignette(avail)));
+    let mut shadow = Mesh::default();
+    blurred_rect(&mut shadow, section.expand(3.0), 6.0, 0.7);
+    painter.add(Shape::mesh(shadow));
+    painter.rect_filled(section, 0.0, SEAM);
+}
+
 /// The window's edges darkened: the mockup's radial gradient over the whole area (an ellipse
 /// of 0.75 of the area's width and height), as a grid of colored vertices.
 fn vignette(r: Rect) -> Mesh {

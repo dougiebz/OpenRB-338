@@ -125,6 +125,54 @@ impl SharedDelayLine {
         }
         self.set_gate(true);
     }
+
+    /// Every cell 0 (task-364: an echo line starting, [`EchoLines`]).
+    pub(crate) fn clear(&self) {
+        for c in self.buf.iter() {
+            c.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Not in the original (task-364, the plugin's Output Routing Delay boxes): one delay line per
+/// mixer channel, for the channels whose echoes go to their own output instead of Mix-L/R
+/// ([`crate::frame::OutputRouting::delay_to_mix`], [`crate::frame::SendEffect::echoes`]).
+/// Each runs with the shared delay's length, feedback and pan; a line is live from the block
+/// its channel's Delay box is unchecked (cleared to 0 then) until the delay is disabled or its
+/// slot 6 refills the shared line ([`ProcessState::refill_delay_line`]). A line and its send
+/// carry no 1e-6 guard, so the echoes of the lines and of the shared line sum to the echoes
+/// of the shared line alone within f32 rounding.
+#[derive(Debug, Default)]
+pub struct EchoLines {
+    lines: [SharedDelayLine; 4],
+    live: [AtomicBool; 4],
+}
+
+impl EchoLines {
+    pub(crate) fn line(&self, c: usize) -> &SharedDelayLine {
+        &self.lines[c]
+    }
+
+    /// Whether channel c's line runs: its echoes, still sounding or new, reach its output.
+    pub fn live(&self, c: usize) -> bool {
+        self.live[c].load(Ordering::Relaxed)
+    }
+
+    /// Whether any line runs.
+    pub fn any_live(&self) -> bool {
+        (0..4).any(|c| self.live(c))
+    }
+
+    pub(crate) fn set_live(&self, c: usize, v: bool) {
+        self.live[c].store(v, Ordering::Relaxed);
+    }
+
+    /// Every line stops (its echoes are dropped); a line refills when it starts again.
+    pub(crate) fn stop_all(&self) {
+        for c in 0..4 {
+            self.set_live(c, false);
+        }
+    }
 }
 
 /// A shared handle on the process globals. Clones share the same state; a fresh handle holds
@@ -133,6 +181,9 @@ impl SharedDelayLine {
 pub struct ProcessState {
     drums: Arc<[AtomicU16; 4]>,
     delay: Arc<SharedDelayLine>,
+    /// Not in the original (task-364): the per-channel echo lines of a handle made by
+    /// [`ProcessState::with_echo_lines`].
+    echo: Option<Arc<EchoLines>>,
 }
 
 const SNARE_808: usize = 0;
@@ -143,6 +194,17 @@ const BD_909: usize = 3;
 impl ProcessState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Not in the original (task-364, the plugin's Output Routing Delay boxes): a fresh handle
+    /// with the per-channel echo lines ([`EchoLines`], 2 MiB, allocated here), shared by its
+    /// clones. Without them the engines ignore [`crate::frame::OutputRouting::delay_to_mix`]
+    /// (every echo goes to Mix-L/R).
+    pub fn with_echo_lines() -> Self {
+        ProcessState {
+            echo: Some(Arc::default()),
+            ..Self::default()
+        }
     }
 
     /// The counters as they are now.
@@ -189,11 +251,25 @@ impl ProcessState {
     /// msg 33 (slot 5, 0x1000F4F0, calls slot 6).
     pub fn refill_delay_line(&self) {
         self.delay.refill();
+        // not in the original (task-364): the per-channel echo lines are dropped with it
+        if let Some(e) = &self.echo {
+            e.stop_all();
+        }
+    }
+
+    /// The per-channel echo lines of a handle made by [`ProcessState::with_echo_lines`].
+    pub fn echo_lines(&self) -> Option<&EchoLines> {
+        self.echo.as_deref()
     }
 
     /// Whether two handles share the same state.
     pub fn same(&self, other: &ProcessState) -> bool {
-        Arc::ptr_eq(&self.drums, &other.drums) && Arc::ptr_eq(&self.delay, &other.delay)
+        Arc::ptr_eq(&self.drums, &other.drums)
+            && Arc::ptr_eq(&self.delay, &other.delay)
+            && match (&self.echo, &other.echo) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
     }
 
     pub(crate) fn delay(&self) -> &SharedDelayLine {

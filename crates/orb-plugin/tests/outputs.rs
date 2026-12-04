@@ -22,7 +22,7 @@ mod common;
 use common::{PLAYING, activate, peak, set, with_song};
 use orb_engine::frame::to_i16;
 use orb_engine::frame::{OutputRouting, TAP_808};
-use orb_plugin::core::{AUX_OUTPUTS, AuxOut};
+use orb_plugin::core::{AUX_OUTPUTS, AuxOut, Core};
 use orb_plugin::instance::OrbParams;
 
 /// The host's output: the Mix and the 26 buses, each interleaved stereo.
@@ -276,4 +276,268 @@ fn a_drum_instrument_out_of_its_bus_keeps_its_own_output() {
         assert_eq!(p.routing(), OutputRouting::from_bits(bits_on));
     }
     assert!(tried >= 4, "{tried} drum outputs sound");
+}
+
+/// task-358: `frames` more host frames of `core` in buffers of `buf` frames, every bus
+/// connected, the host playing.
+fn more(p: &OrbParams, core: &mut Core, frames: usize, buf: usize) -> Out {
+    let (mut l, mut r) = (vec![0f32; frames], vec![0f32; frames]);
+    let mut buses = vec![vec![f32::NAN; frames]; 2 * AUX_OUTPUTS];
+    let values = p.values();
+    let mut pos = 0;
+    while pos < frames {
+        let end = (pos + buf).min(frames);
+        let mut it = buses.iter_mut();
+        let mut aux: AuxOut = std::array::from_fn(|_| {
+            let (bl, br) = (it.next().unwrap(), it.next().unwrap());
+            Some([&mut bl[pos..end], &mut br[pos..end]])
+        });
+        core.process_aux(
+            &mut l[pos..end],
+            &mut r[pos..end],
+            &mut aux,
+            &values,
+            &PLAYING,
+            &[],
+        );
+        pos = end;
+    }
+    let inter = |a: &[f32], b: &[f32]| a.iter().zip(b).flat_map(|(&x, &y)| [x, y]).collect();
+    Out {
+        mix: inter(&l, &r),
+        buses: buses.chunks(2).map(|p| inter(&p[0], &p[1])).collect(),
+    }
+}
+
+/// task-358: the routing of the preview tests: the 303-1 and the 808 out of Mix-L/R, the
+/// 808's BD and the 909's SD and CP out of their machine's bus.
+fn routed() -> OutputRouting {
+    let mut r = OutputRouting::default();
+    r.to_mix[0] = false;
+    r.to_mix[2] = false;
+    r.to_808[0] = false;
+    r.to_909[1] = false;
+    r.to_909[6] = false;
+    r
+}
+
+/// task-358: the preview ignores Output Routing. With devices out of the Mix and drum
+/// instruments out of their bus, the preview's Mix is bit-identical to the default routing's
+/// and every aux output is silent, at 44.1 kHz and resampled; the routing stays as it was.
+/// Leaving the preview, the routing applies again: the buses sound and the Mix changes.
+#[test]
+fn the_preview_plays_everything_in_the_mix_and_silences_the_buses() {
+    for rate in [44_100, 48_000] {
+        let frames = rate as usize;
+        let mut runs = vec![];
+        for r in [OutputRouting::default(), routed()] {
+            let p = with_song("full_mix");
+            p.set_routing(r);
+            p.set_preview(true);
+            let mut core = activate(&p, rate);
+            let preview = more(&p, &mut core, frames, 333);
+            assert!(core.previewing());
+            // the routing itself is not changed
+            assert_eq!(p.routing(), r);
+            p.set_preview(false);
+            let after = more(&p, &mut core, frames, 333);
+            assert!(!core.previewing());
+            runs.push((preview, after));
+        }
+        let [(d, d_after), (o, o_after)] = &runs[..] else {
+            unreachable!()
+        };
+        assert!(peak(&d.mix) > 0.05, "rate {rate}: the preview sounds");
+        assert_eq!(
+            bits(&d.mix),
+            bits(&o.mix),
+            "rate {rate}: the Mix as fully checked"
+        );
+        for (k, (a, b)) in d.buses.iter().zip(&o.buses).enumerate() {
+            assert!(a.iter().chain(b).all(|&x| x == 0.0), "rate {rate}: bus {k}");
+        }
+        // after the preview: the buses again, the same whatever the routing but for the
+        // drum machines' outputs, which lose the instruments out of their bus
+        for (k, (a, b)) in d_after.buses.iter().zip(&o_after.buses).enumerate() {
+            if k < 4 {
+                assert!(peak(a) > 0.01, "rate {rate}: bus {k} sounds again");
+            }
+            if k == 2 || k == 3 {
+                assert_ne!(bits(a), bits(b), "rate {rate}: bus {k}");
+            } else {
+                assert_eq!(bits(a), bits(b), "rate {rate}: bus {k}");
+            }
+        }
+        for k in [TAP_808, TAP_808 + 11 + 1, TAP_808 + 11 + 6] {
+            assert!(
+                peak(&o_after.buses[k]) > 0.01,
+                "rate {rate}: bus {k} sounds"
+            );
+        }
+        assert_ne!(bits(&d_after.mix), bits(&o_after.mix), "rate {rate}");
+    }
+}
+
+/// task-358: entering the preview, a device that sat out of the Mix while its level changed
+/// enters at its new level, not gliding from the gains it froze (quirk Q-6): its gains are
+/// snapped to their targets, and the preview's Mix is within one LSB of a run where the
+/// device never left the Mix. Leaving the preview, it leaves the Mix again, its gains frozen
+/// where the preview left them.
+#[test]
+fn a_device_out_of_the_mix_enters_the_preview_at_its_level() {
+    let half = 44_100 / 2;
+    let mut runs = vec![];
+    for r in [OutputRouting::default(), routed()] {
+        // the 303-1 through the distortion, alone, the send off
+        let p = with_song("dist_a100_s64");
+        p.set_routing(r);
+        let mut core = activate(&p, 44_100);
+        let before = more(&p, &mut core, half, 256);
+        // its level from 100 to 40 (mixer channel 0, d0c6), long enough before the preview
+        // for the smoothing to settle (0.93^k below 2^-24 takes 230 blocks, 0.33 s)
+        set(&p, "d0c6", 40);
+        let level = more(&p, &mut core, 2 * half, 256);
+        let ch = core.audio().current().frame.state.channels[0];
+        if !r.to_mix[0] {
+            // frozen at level 100's gains
+            assert!(ch.gain_l > 1.5 * ch.target_l, "{ch:?}");
+        }
+        p.set_preview(true);
+        // the entry block: the gains at the targets
+        let entry = more(&p, &mut core, 64, 64);
+        let ch = core.audio().current().frame.state.channels[0];
+        assert!((ch.gain_l - ch.target_l).abs() < 1e-6, "{ch:?}");
+        assert!((ch.gain_r - ch.target_r).abs() < 1e-6, "{ch:?}");
+        let preview = more(&p, &mut core, half, 256);
+        p.set_preview(false);
+        let exit = more(&p, &mut core, 64, 64);
+        let frozen = core.audio().current().frame.state.channels[0];
+        let after = more(&p, &mut core, half, 256);
+        let ch = core.audio().current().frame.state.channels[0];
+        if !r.to_mix[0] {
+            assert_eq!((ch.gain_l, ch.gain_r), (frozen.gain_l, frozen.gain_r));
+        }
+        runs.push([before, level, entry, preview, exit, after]);
+    }
+    let [d, o] = &runs[..] else { unreachable!() };
+    // before the preview: the Mix silent without the 303-1
+    assert!(peak(&d[1].mix) > 0.05);
+    assert!(peak(&o[1].mix) < 1e-3, "{}", peak(&o[1].mix));
+    // the preview, from the entry block on: the Mix as if the 303-1 had stayed in it
+    for part in 2..4 {
+        let worst = d[part]
+            .mix
+            .iter()
+            .zip(&o[part].mix)
+            .map(|(a, b)| ((a - b) * 32768.0).abs())
+            .fold(0.0, f32::max);
+        assert!(worst <= 1.0, "part {part}: {worst} LSB");
+    }
+    assert!(peak(&d[3].mix) > 0.003, "{}", peak(&d[3].mix));
+    // after it: out of the Mix again
+    assert!(peak(&o[5].mix) < 1e-3, "{}", peak(&o[5].mix));
+    assert!(peak(&d[5].mix) > 0.003);
+    // the device's own output: silent in the preview, the same whatever the routing
+    for part in 0..6 {
+        let (a, b) = (&d[part].buses[0], &o[part].buses[0]);
+        assert_eq!(bits(a), bits(b), "part {part}");
+        if part == 3 {
+            assert!(a.iter().all(|&x| x == 0.0));
+        }
+    }
+    assert!(peak(&o[5].buses[0]) > 0.05);
+}
+
+/// task-364: the routing of a device out of Mix-L/R, its Delay box checked or not.
+fn delay_routing(c: usize, delay: bool) -> OutputRouting {
+    let mut r = OutputRouting::default();
+    r.to_mix[c] = false;
+    r.delay_to_mix[c] = delay;
+    r
+}
+
+/// task-364: a device alone in its song and sending to the delay (the 303-1 in `delay_303`, the
+/// 808's clap panned hard left in `delay_pan0`) out of Mix-L/R: with its Delay box checked its
+/// echoes are in the Mix and its bus is its dry tap on both sides; unchecked,
+/// the Mix is silent and the echoes are on its bus, the left and right echo on each side. The
+/// Mix with the echoes in it is the silent Mix plus the echoes times the master gain within
+/// the int16 output's truncation, at 44.1 kHz and resampled; the other buses do not change.
+#[test]
+fn a_device_with_its_delay_unchecked_has_its_echoes_on_its_own_output() {
+    for (song, c, rate) in [
+        ("delay_303", 0, 44_100),
+        ("delay_303", 0, 48_000),
+        ("delay_pan0", 2, 44_100),
+    ] {
+        let frames = rate as usize * 3;
+        let run = |delay: bool| {
+            let p = with_song(song);
+            p.set_routing(delay_routing(c, delay));
+            let mut core = activate(&p, rate);
+            let out = more(&p, &mut core, frames, 512);
+            // the master gain, settled (0x100138AE)
+            (out, core.audio().current().frame.state.master as f64)
+        };
+        let ((shared, m), (own, _)) = (run(true), run(false));
+        assert!(peak(&shared.mix) > 0.02, "{song}: the echoes in the Mix");
+        assert!(peak(&own.mix) < 1e-3, "{song}: the Mix: {}", peak(&own.mix));
+        // with the Delay checked the bus is the dry tap on both sides
+        let dry = &shared.buses[c];
+        assert!(dry.chunks(2).all(|f| f[0].to_bits() == f[1].to_bits()));
+        let echo: Vec<f32> = own.buses[c].iter().zip(dry).map(|(a, b)| a - b).collect();
+        assert!(peak(&echo) > 0.01, "{song}: the echoes on the bus");
+        for k in (0..AUX_OUTPUTS).filter(|&k| k != c) {
+            assert_eq!(
+                bits(&shared.buses[k]),
+                bits(&own.buses[k]),
+                "{song}: bus {k}"
+            );
+        }
+        assert!((0.3..1.0).contains(&m), "{song}: master gain {m}");
+        let worst = shared
+            .mix
+            .iter()
+            .zip(&own.mix)
+            .zip(&echo)
+            .map(|((&s, &o), &e)| ((s as f64 - o as f64 - m * e as f64) * 32768.0).abs())
+            .fold(0.0, f64::max);
+        assert!(worst <= 2.5, "{song} at {rate}: {worst} LSB");
+        if song == "delay_pan0" {
+            // panned hard left: the echoes on the left side
+            let side =
+                |s: usize| peak(&echo.iter().skip(s).step_by(2).copied().collect::<Vec<_>>());
+            assert!(side(0) > 100.0 * side(1), "{} {}", side(0), side(1));
+        }
+    }
+}
+
+/// task-364: the preview ignores the Delay boxes as it ignores the rest of the routing: with
+/// the 303-1 out of the Mix and its Delay unchecked, its Mix is bit-identical to the default
+/// routing's and every bus is silent; after it, the echoes are on the 303-1's bus again.
+#[test]
+fn the_preview_ignores_the_delay_boxes() {
+    let frames = 44_100;
+    let mut runs = vec![];
+    for r in [OutputRouting::default(), delay_routing(0, false)] {
+        let p = with_song("delay_303");
+        p.set_routing(r);
+        p.set_preview(true);
+        let mut core = activate(&p, 44_100);
+        let preview = more(&p, &mut core, frames, 333);
+        p.set_preview(false);
+        let after = more(&p, &mut core, frames, 333);
+        runs.push((preview, after));
+    }
+    let [(d, d_after), (o, o_after)] = &runs[..] else {
+        unreachable!()
+    };
+    assert!(peak(&d.mix) > 0.02);
+    assert_eq!(bits(&d.mix), bits(&o.mix));
+    assert!(o.buses.iter().flatten().all(|&x| x == 0.0));
+    // the echoes of the preview ring out in the Mix, the new ones are on the bus
+    assert_ne!(bits(&d_after.mix), bits(&o_after.mix));
+    let echo: Vec<f32> = (o_after.buses[0].iter().zip(&d_after.buses[0]))
+        .map(|(a, b)| a - b)
+        .collect();
+    assert!(peak(&echo) > 0.01);
 }

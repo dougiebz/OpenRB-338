@@ -1,7 +1,7 @@
 //! The distortion and the delay against the original (task-026): the diagnostic songs with no
 //! PCF and no compressor routed (mixer compressor and PCF ids 0, in the chunk and in every event
-//! of the mixer track; derived from the `.rbs` files with `tools/rbs.py`, task-026), 123 of the
-//! 145, render byte-identical to their corpus references (`tests/refs/manifest.json`, the WAV's
+//! of the mixer track; derived from the `.rbs` files with `tools/rbs.py`, task-026), 135 of the
+//! 157, render byte-identical to their corpus references (`tests/refs/manifest.json`, the WAV's
 //! sha256 at the entry's `idle_blocks`, 9088 for every diag song) with the engine's own delay
 //! ([`orb_engine::delay::Delay`]) and distortion ([`orb_engine::dist::Distortion`]) and the
 //! built-in samples (orb's embedded kit). Every one has the delay enabled. The reference

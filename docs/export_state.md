@@ -407,9 +407,21 @@ value every block), `+0xCB4` (smoothed pitch `(11*old + target)/12`, 0x10024940)
 |---|---|---|---|
 | Oscillator phase `+0xCA4` | 0 at load (ctor store 0x10023A6B) and msg 33 (0x10026D40); note-on does **not** reset it | **free** | the waveform of every 303 note of the export; also the tiny idle output (amp floor × oscillator) mixed into the master before the first note |
 | Idle pitch `+0xCB0/+0xCB4` | 0 at load (0x100239ED, 0x100239F3) and msg 33 (0x10026CD4, 0x10026CDA); stays at the last note after notes | fixed while no note plays before the export | with no earlier note the phase runs at `table[0]` = 130.8128/16/44100 = 1.8538e-4 per sample (`0x10125364`, built at 0x10023B4D: `110·2^(1/4)/(16·44100)·2^(i/768)`): 0.190 per 1024-frame buffer |
-| Amp `+0xCA8`, envelope `+0xCD4`, `+0xCBC`, `+0xCC0`/`+0xCC4` (0.5), filter state `+0xCDC..+0xCE8`, `+0xCAC`, `+0xCB8`, `+0xCC8..+0xCD8`, `+0xCEC`, `+0xCF0` [G: which of these is the accent envelope and which the cutoff smoother is not mapped] | 0 (`+0xCC0`/`+0xCC4` 0.5) at load (0x10023920) and msg 33 (stores 0x10026CE6..0x10026D51) | [G] settles (they decay towards fixed points driven by the 1e-6 offsets) [G: convergence not proven] | first note's attack |
+| Amp `+0xCA8`, envelope `+0xCD4`, `+0xCBC`, `+0xCC0`/`+0xCC4` (0.5), filter state `+0xCDC..+0xCE8`, `+0xCAC`, `+0xCB8`, `+0xCC8..+0xCD8`, `+0xCEC`, `+0xCF0` [G: which of these is the accent envelope and which the cutoff smoother is not mapped] | 0 (`+0xCC0`/`+0xCC4` 0.5) at load (0x10023920) and msg 33 (stores 0x10026CE6..0x10026D51) | [G] settles (they decay towards fixed points driven by the 1e-6 offsets) [G: convergence not proven]; [C] the cutoff smoother `+0xCC0`/`+0xCC4` settles on one of the f32 fixed points of a dead band around its target, which one depending on its history (task-308, below) | first note's attack |
 | Filter coefficients `+0xCF4..+0xD00` | 0 at load (0x10023A2F..0x10023A41); not reset by msg 33 | [G] settles (ramped to the current target every block; that the ramp ends exactly on the target is not checked) | — |
 | Gate, slide state `+0xCA1`, `+0xC96`, `+0xC88..+0xC93` | 0 at load, msg 33, stop | fixed | — |
+
+**[C] The cutoff smoother settles on a history-dependent point (task-308).** `+0xCC0`/`+0xCC4`
+(0x100248E7..0x10024965, `cs1` stored as f32 at 0x10024965) stops on one of a dead band of
+fixed points `cs1 = cs2`, 209 consecutive f32 values around its target (cutoff 33:
+0.53534067..0.53535306), and which one depends on the values it came from: from 0.5 at load
+with cutoff 33 it stops at 0.5353414, from cutoff 65's 0.6084222 at 0.53535235 (measured in
+orb's state, printed at blocks 16, 32, 48, 64 and every 1024 after the change: settled from
+block 1024 on; the exact block it stops was not measured, and an export with fewer than about
+1500 idle blocks after the change differs). The point is fixed by the cutoff's history, not
+only by the current cutoff: a song whose live cutoff changed while idle (a parameter change, the Edit
+menu's Initialize commands, `docs/song_load.md` section 14) exports differently from the same
+song loaded with the new cutoff, whatever `N`.
 
 `dword_10124708` (incremented per 303 note-on, wraps at 19, 0x10023EDD) is never read: no effect.
 [G] The Vintage engine's own fields (investigation §6.2) were not mapped to offsets; its oscillator

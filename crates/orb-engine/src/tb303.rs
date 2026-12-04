@@ -22,7 +22,8 @@ mod note_tests;
 mod tests;
 
 use crate::frame::{
-    Block, BlockContext, ChannelDevice, Gate, GateClock, SongDevice, StepLog, StepRecord, gate_arm,
+    Block, BlockContext, ChannelDevice, Gate, GateClock, SongDevice, StepLog, StepRecord,
+    ZeroLength, gate_arm,
 };
 use crate::seq::TrackMut;
 use crate::tables::Tables;
@@ -429,6 +430,7 @@ impl Tb303 {
         self.note_off();
     }
 
+    #[cfg(test)]
     fn pattern(&self, p: u8) -> &[u8] {
         let at = p as usize * PATTERN_LEN;
         &self.patterns[at..at + PATTERN_LEN]
@@ -439,6 +441,25 @@ impl Tb303 {
     fn log_off(&mut self) {
         if !self.slide {
             self.step_log.closed();
+        }
+    }
+
+    /// The header (shuffle flag, length) of pattern `p`, 0..255, read as the step function reads
+    /// it ([`Self::object_byte`]): a pattern number above 31 reads past the 32 patterns (OB-29).
+    fn header(&self, p: u8) -> [u8; 2] {
+        let at = p as usize * PATTERN_LEN;
+        [self.object_byte(at), self.object_byte(at + 1)]
+    }
+
+    /// The byte at `off` from the patterns' start (`+0x3C`) as the step function reads it,
+    /// with no bound (OB-27, task-337): the 32 patterns, then the live block (`+0xC7C`, laid
+    /// out as [`Self::live`]), then 0. Past the live block the original reads the panel's
+    /// changed flags (`+0xC88`) and the object's run-time state, which orb does not hold
+    /// (task-339, option A: a deviation [G]).
+    fn object_byte(&self, off: usize) -> u8 {
+        match off.checked_sub(self.patterns.len()) {
+            None => self.patterns[off],
+            Some(i) => self.live.get(i).copied().unwrap_or(0),
         }
     }
 
@@ -581,7 +602,9 @@ impl Tb303 {
         let r = self.live[RESONANCE] as f64 * RESO_20;
         let ka = KA_BASE - r * KA_SLOPE;
         let acc32 = self.acc_env as f64;
-        let rf = self.live[RESONANCE] as f64 * RESO_ROW as f64;
+        // the rows `trunc(rf*7)` and the next of `sub_10023800` (0x10023892..0x100238A0, no
+        // bound): a resonance byte above 127 is clamped to 127 (OB-29, task-340 A)
+        let rf = self.live[RESONANCE].min(127) as f64 * RESO_ROW as f64;
         if self.retrig {
             // 0x10024ABC: the coefficients at the unchanged envelope, c2*G starting at 0
             let c = clamp_c(ka * acc32 + ((e0 - ENV_BIAS) * em + cs));
@@ -637,7 +660,8 @@ impl Tb303 {
         let acc_in = (ONE - self.acc_coef as f64) * self.acc_amount as f64;
         let acc_coef = self.acc_coef as f64;
         let decay = self.env_decay as f64;
-        let row = &t.tb303_filter[(self.live[RESONANCE] >> 4) as usize];
+        // 0x1002401B `shr esi, 4`, no bound: a byte above 127 is clamped to 127 (OB-29)
+        let row = &t.tb303_filter[(self.live[RESONANCE].min(127) >> 4) as usize];
         let square = self.live[WAVEFORM] != 0;
         let mut v = self.voice();
         for quad in bus.as_chunks_mut::<4>().0 {
@@ -677,23 +701,21 @@ impl SongDevice for Tb303 {
     }
 
     /// Slot 1, 0x100253A0.
-    fn step(&mut self, tick: i32, shuffled: i32, _tempo: i32) {
+    fn step(&mut self, tick: i32, shuffled: i32, _tempo: i32) -> Result<(), ZeroLength> {
         if self.pattern_gate.closed() {
             // not in the original (task-218): a closed gate does not step
-            return;
+            return Ok(());
         }
         let pat = self.cur_pattern;
-        let (shuffle, len) = {
-            let p = self.pattern(pat);
-            (p[0], p[1])
-        };
+        // the header of a pattern 0..255 (the byte at `cur_pattern`, unbounded)
+        let head = pat as usize * PATTERN_LEN;
+        let (shuffle, len) = (self.object_byte(head), self.object_byte(head + 1));
         let t = if shuffle != 0 { shuffled } else { tick };
         let base = if self.song_mode { self.pat_start } else { 0 };
         let period = 48 * len as u32;
         if period == 0 {
-            // not as the original (OB-27, task-337): its `div` at 0x10025423 faults here
-            // (a divide error) on every call; orb skips the step
-            return;
+            // 0x10025423: `div` by zero, a divide error before anything is stored (OB-27)
+            return Err(ZeroLength { pattern: pat });
         }
         // 0x10025423: unsigned (t - base) % (48*len)
         let v = (t.wrapping_sub(base) as u32 % period) as i32;
@@ -718,10 +740,10 @@ impl SongDevice for Tb303 {
                 self.note_off();
                 self.gate_off = -1;
             }
-            return;
+            return Ok(());
         }
         if step == self.live[LAST_STEP] as i32 && !self.wrapped {
-            return;
+            return Ok(());
         }
         // 0x100254D3
         self.gate_off = v + 24;
@@ -740,12 +762,10 @@ impl SongDevice for Tb303 {
             self.enabled = self.live[ENABLED];
         }
         if self.enabled != 0 {
-            let at = 2 + 6 * step as usize;
-            let p = self.pattern(pat);
-            // a step past the 16th (a length of 17..255) reads zeros: rest 0, so a C plays
-            // with the gate open (no accent, no slide); the original reads the bytes after the
-            // pattern (OB-27, task-337)
-            let s: [u8; 6] = std::array::from_fn(|i| p.get(at + i).copied().unwrap_or(0));
+            // 0x1002557D: pattern + 2 + 6*step, unbounded: a step past the 16th (a length of
+            // 17..255) reads the bytes after the pattern (OB-27)
+            let at = pat as usize * PATTERN_LEN + 2 + 6 * step as usize;
+            let s: [u8; 6] = std::array::from_fn(|i| self.object_byte(at + i));
             self.step_log.played(&s, self.slide);
             self.note_on(s);
         } else {
@@ -753,6 +773,7 @@ impl SongDevice for Tb303 {
             self.note_off();
         }
         self.live[LAST_STEP] = step as u8;
+        Ok(())
     }
 
     /// Slot 2, 0x100255E0: the argument is not read; the bar of the song's position, the pending
@@ -936,11 +957,13 @@ impl ChannelDevice for Tb303 {
             self.gate_off = -1;
         }
         let base = if self.song_mode { self.pat_start } else { 0 };
-        match gate_arm(self.pattern(self.cur_pattern), base, c) {
+        match gate_arm(&self.header(self.cur_pattern), base, c) {
             Ok(()) => {
                 self.wrapped = true;
                 if c.playing {
-                    self.step(c.now, c.shuffled, c.tempo);
+                    // a length of 0 changes nothing (the original's step faults before any store;
+                    // the gate is not in the original)
+                    let _ = self.step(c.now, c.shuffled, c.tempo);
                     // a step entered late: its note ends by the step's end at the latest, so
                     // the next step triggers on time
                     if self.gate_off >= 0 {

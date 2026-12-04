@@ -1792,12 +1792,39 @@ mod routing {
         }
     }
 
+    /// task-358: a channel's gains snapped to its targets (the plugin's preview entry) are the
+    /// targets exactly, and back in the Mix the channel plays as one whose gains start there;
+    /// the other channels and everything but the gains are untouched.
+    #[test]
+    fn snapped_gains_are_the_targets() {
+        for c in 0..4 {
+            let mut a = drum_engine(&[], &[]);
+            let before = a.frame.state.channels;
+            a.frame.snap_gains(c);
+            let ch = &a.frame.state.channels[c];
+            assert_eq!(
+                (ch.gain_l.to_bits(), ch.gain_r.to_bits()),
+                (ch.target_l.to_bits(), ch.target_r.to_bits())
+            );
+            for k in (0..4).filter(|&k| k != c) {
+                let (x, y) = (&a.frame.state.channels[k], &before[k]);
+                assert_eq!((x.gain_l, x.gain_r), (y.gain_l, y.gain_r));
+            }
+            // the same as setting the gains by hand
+            let mut b = drum_engine(&[], &[]);
+            let ch = &mut b.frame.state.channels[c];
+            (ch.gain_l, ch.gain_r) = (ch.target_l, ch.target_r);
+            let (ra, rb) = (run(&mut a, true), run(&mut b, true));
+            assert_eq!((ra.l, ra.r, ra.gains), (rb.l, rb.r, rb.gains));
+        }
+    }
+
     #[test]
     fn the_routing_bits_follow_the_tap_order() {
         let d = OutputRouting::default();
-        assert_eq!(d.to_bits(), (1u32 << TAP_WIDTH) - 1);
+        assert_eq!(d.to_bits(), (1u32 << ROUTING_BITS) - 1);
         assert_eq!(OutputRouting::from_bits(u32::MAX), d);
-        for k in 0..TAP_WIDTH {
+        for k in 0..ROUTING_BITS {
             let bits = d.to_bits() & !(1 << k);
             let r = OutputRouting::from_bits(bits);
             assert_eq!(r.to_bits(), bits);
@@ -1806,10 +1833,216 @@ mod routing {
                 .iter()
                 .chain(&r.to_808)
                 .chain(&r.to_909)
+                .chain(&r.delay_to_mix)
                 .copied()
                 .collect();
             assert_eq!(v.iter().position(|&on| !on), Some(k));
         }
-        assert_eq!((TAP_808, TAP_909, TAP_WIDTH), (4, 15, 26));
+        assert_eq!((TAP_808, TAP_909, TAP_ECHO), (4, 15, 26));
+        assert_eq!((TAP_WIDTH, ROUTING_BITS), (34, 30));
+    }
+
+    /// task-364: [`drum_engine`] with the delay on (100 samples, feedback 90, pan 30) and every
+    /// channel sending through the mixer's updates too; with `echo` the process has the
+    /// per-channel echo lines.
+    fn echo_engine(echo: bool) -> Engine {
+        let mut e = drum_engine(&[], &[]);
+        if echo {
+            e.frame.devices.process = ProcessState::with_echo_lines();
+        }
+        let mut d = crate::delay::Delay::new(e.frame.devices.process.clone());
+        d.live = [1, 1, 1, 90, 30, 0];
+        e.frame.devices.delay = Box::new(d);
+        // 26460000 / (4 * 6615000 / 100): a delay of 100 samples
+        e.frame.seq.globals.tempo = 6_615_000;
+        for (c, ch) in e.frame.devices.mixer.live.channels.iter_mut().enumerate() {
+            (ch.level, ch.pan, ch.send) = (90 + 5 * c as u8, 30 + 20 * c as u8, 70 + 10 * c as u8);
+        }
+        e
+    }
+
+    struct EchoRun {
+        l: Vec<f32>,
+        r: Vec<f32>,
+        taps: Vec<Taps>,
+        /// The master gain each block applied, unrounded (0x100138AE).
+        m: Vec<f64>,
+    }
+
+    /// `n` blocks (mixer updates included); `set(e, b)` before block b.
+    fn echo_run(
+        e: &mut Engine,
+        n: usize,
+        tapped: bool,
+        set: impl Fn(&mut Engine, usize),
+    ) -> EchoRun {
+        let mut out = EchoRun {
+            l: vec![],
+            r: vec![],
+            taps: vec![],
+            m: vec![],
+        };
+        for b in 0..n {
+            set(e, b);
+            let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
+            let mut t: Taps = [[f32::NAN; BLOCK]; TAP_WIDTH];
+            let s = &e.frame.state;
+            let (m0, mt) = (s.master as f64, s.master_target as f64);
+            let update = s.counter & (UPDATE_PERIOD - 1) == 0;
+            e.frame
+                .block_taps(&mut l, &mut r, tapped.then_some(&mut t))
+                .unwrap();
+            let mt = if update {
+                e.frame.state.master_target as f64
+            } else {
+                mt
+            };
+            out.m.push(m0 * KEEP + mt * TAKE);
+            out.l.extend(l);
+            out.r.extend(r);
+            out.taps.push(t);
+        }
+        out
+    }
+
+    fn fbits(x: &[f32]) -> Vec<u32> {
+        x.iter().map(|x| x.to_bits()).collect()
+    }
+
+    /// With every Delay box checked the echo lines change nothing: the master and the taps are
+    /// those of an engine without them, and the echo taps are 0.
+    #[test]
+    fn every_delay_box_checked_is_the_shared_delay() {
+        let plain = echo_run(&mut echo_engine(false), 48, true, |_, _| {});
+        let lines = echo_run(&mut echo_engine(true), 48, true, |_, _| {});
+        assert_eq!(fbits(&plain.l), fbits(&lines.l));
+        assert_eq!(fbits(&plain.r), fbits(&lines.r));
+        for (a, b) in plain.taps.iter().zip(&lines.taps) {
+            for k in 0..TAP_WIDTH {
+                assert_eq!(bits(&a[k]), bits(&b[k]), "{k}");
+            }
+            assert!(b[TAP_ECHO..].iter().flatten().all(|x| x.to_bits() == 0));
+        }
+        // without the lines the Delay boxes are ignored
+        let mut e = echo_engine(false);
+        e.frame.routing.delay_to_mix = [false; 4];
+        let ignored = echo_run(&mut e, 48, true, |_, _| {});
+        assert_eq!(fbits(&plain.l), fbits(&ignored.l));
+    }
+
+    /// A channel out of the Mix with its Delay box unchecked: its echoes are on its echo taps
+    /// and not in the master (bit-identical to the channel not sending), and the master plus
+    /// the echoes (times the master gain) is the shared delay's master within f32 rounding.
+    #[test]
+    fn an_unchecked_delay_box_moves_the_echoes_to_the_channels_output() {
+        for c in 0..4 {
+            let mut shared = echo_engine(true);
+            shared.frame.routing.to_mix[c] = false;
+            let shared = echo_run(&mut shared, 48, true, |_, _| {});
+            let mut own = echo_engine(true);
+            own.frame.routing.to_mix[c] = false;
+            own.frame.routing.delay_to_mix[c] = false;
+            let own = echo_run(&mut own, 48, true, |_, _| {});
+            // the reference: the channel sends nothing (15 blocks: no mixer update, which
+            // would set the send gain to 1e-6 at least)
+            let mut mute = echo_engine(true);
+            mute.frame.routing.to_mix[c] = false;
+            mute.frame.state.channels[c].send = 0.0;
+            let mute = echo_run(&mut mute, 15, true, |_, _| {});
+            let n = 15 * BLOCK;
+            assert_eq!(fbits(&own.l[..n]), fbits(&mute.l), "{c}");
+            assert_eq!(fbits(&own.r[..n]), fbits(&mute.r), "{c}");
+            assert_ne!(fbits(&own.l), fbits(&shared.l), "{c}");
+            let mut peak = 0f32;
+            let mut worst = 0f64;
+            for (b, t) in own.taps.iter().enumerate() {
+                // the channels' and the drum outputs' taps are unchanged
+                for (k, (x, y)) in t.iter().zip(&shared.taps[b]).take(TAP_ECHO).enumerate() {
+                    assert_eq!(bits(x), bits(y), "{c} {b} {k}");
+                }
+                // only the channel's echo taps sound
+                for k in (TAP_ECHO..TAP_WIDTH).filter(|&k| (k - TAP_ECHO) / 2 != c) {
+                    assert!(t[k].iter().all(|x| x.to_bits() == 0), "{c} {b} {k}");
+                }
+                let (el, er) = (&t[TAP_ECHO + 2 * c], &t[TAP_ECHO + 2 * c + 1]);
+                for i in 0..BLOCK {
+                    let j = b * BLOCK + i;
+                    peak = peak.max(el[i].abs()).max(er[i].abs());
+                    for (want, got, e) in [
+                        (shared.l[j], own.l[j], el[i]),
+                        (shared.r[j], own.r[j], er[i]),
+                    ] {
+                        let sum = got as f64 + own.m[b] * e as f64;
+                        worst = worst.max((sum - want as f64).abs());
+                    }
+                }
+            }
+            assert!(peak > 0.01, "channel {c}'s echoes: {peak}");
+            // a few f32 roundings of the master (its values are below 2)
+            assert!(worst < 4.0 * f32::EPSILON as f64, "channel {c}: {worst}");
+        }
+    }
+
+    /// Rendering without taps gives the same master; the echoes are rendered (into the
+    /// scratch) and leave the master the same.
+    #[test]
+    fn the_echo_lines_run_without_taps_too() {
+        let route = |e: &mut Engine, _| {
+            e.frame.routing.to_mix[1] = false;
+            e.frame.routing.delay_to_mix[1] = false;
+        };
+        let a = echo_run(&mut echo_engine(true), 48, true, route);
+        let b = echo_run(&mut echo_engine(true), 48, false, route);
+        assert_eq!(fbits(&a.l), fbits(&b.l));
+        assert_eq!(fbits(&a.r), fbits(&b.r));
+    }
+
+    /// Checked again, the channel's echoes return to the shared line while the echoes already
+    /// in its own line ring out on its output (the line runs on, its send 1e-6); a disabled
+    /// delay, and its slot 6, stop the lines: their taps are 0 again.
+    #[test]
+    fn echoes_in_flight_ring_out_where_they_were_sent() {
+        let c = 0;
+        let mut e = echo_engine(true);
+        let r = echo_run(&mut e, 40, true, |e, b| {
+            e.frame.routing.to_mix[c] = b >= 20;
+            e.frame.routing.delay_to_mix[c] = b >= 20;
+        });
+        let lines = e.frame.devices.process.echo_lines().unwrap();
+        assert!(lines.live(c));
+        let loud = |t: &Taps| t[TAP_ECHO + 2 * c].iter().any(|x| x.abs() > 1e-3);
+        assert!(loud(&r.taps[19]) && loud(&r.taps[21]), "the tail rings out");
+        // the delay disabled: the line stops and its taps are 0
+        e.frame
+            .devices
+            .delay
+            .set_param(crate::delay::ENABLED as u8, 0);
+        let r = echo_run(&mut e, 2, true, |_, _| {});
+        let lines = e.frame.devices.process.echo_lines().unwrap();
+        assert!(!lines.live(c));
+        assert!(
+            r.taps[1][TAP_ECHO..]
+                .iter()
+                .flatten()
+                .all(|x| x.to_bits() == 0)
+        );
+        // started again by an unchecked box, then slot 6 (a song switch, msg 33)
+        e.frame
+            .devices
+            .delay
+            .set_param(crate::delay::ENABLED as u8, 1);
+        e.frame.routing.delay_to_mix[c] = false;
+        echo_run(&mut e, 4, true, |_, _| {});
+        assert!(e.frame.devices.process.echo_lines().unwrap().live(c));
+        e.frame.routing.delay_to_mix[c] = true;
+        e.frame.devices.delay.silence();
+        assert!(!e.frame.devices.process.echo_lines().unwrap().any_live());
+        let r = echo_run(&mut e, 2, true, |_, _| {});
+        assert!(
+            r.taps[1][TAP_ECHO..]
+                .iter()
+                .flatten()
+                .all(|x| x.to_bits() == 0)
+        );
     }
 }

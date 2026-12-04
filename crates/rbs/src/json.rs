@@ -741,9 +741,8 @@ pub fn clipboard_text(device: &str, p: &Pattern) -> Result<String, String> {
 pub const CLIPBOARD_LENGTHS: RangeInclusive<u8> = 1..=16;
 
 /// The lengths a song's pattern takes: any byte, as a file may hold it (a third-party song has
-/// 32). orb plays a step past the 16th from zeros (a drum hits nothing, a 303 plays a C) and
-/// skips a pattern of length 0, where the original reads the bytes after the pattern and
-/// divides by zero (docs/song_load.md 4.6, OB-27, task-337).
+/// 32). The engine plays a step past the 16th from the bytes after the pattern and faults on a
+/// pattern of length 0, as the original does (docs/song_load.md 4.6, OB-27, task-337).
 pub const SONG_LENGTHS: RangeInclusive<u8> = 0..=255;
 
 /// Reads a 303 pattern object whose length is in `lengths` ([`CLIPBOARD_LENGTHS`] or

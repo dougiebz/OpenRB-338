@@ -24,7 +24,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use crate::process::ProcessState;
+use crate::process::{EchoLines, ProcessState};
 use crate::samples::{Retired, SampleSet};
 use crate::seq::Sequencer;
 use crate::song;
@@ -96,16 +96,44 @@ pub struct BlockContext<'a> {
 }
 
 /// A block aborted by a CPU exception in the original: the PCF's division by a zero pattern
-/// length (0x10016811). `SafeSoundCallback` (0x1001AE40) runs the render inside a C++
-/// `try` with a `catch (...)` (FuncInfo 0x10152AD8, handler 0x1001B055), which catches the
-/// divide error (the all-zero references of `pcf_*_wave127` show it); it resumes at 0x1001B03D,
-/// past both the render and the zero fill of the buffer, so the call returns with the int16
-/// buffer as the caller left it and with the song's state as far as the block got.
+/// length (0x10016811), or a 303's, the 808's or the 909's (their step functions' `div`, OB-27).
+/// `SafeSoundCallback` (0x1001AE40) runs the render inside a C++ `try` with a `catch (...)`
+/// (FuncInfo 0x10152AD8, handler 0x1001B055), which catches the divide error (the all-zero
+/// references of `pcf_*_wave127` show it); it resumes at 0x1001B03D, past both the render and the
+/// zero fill of the buffer, so the call returns with the int16 buffer as the caller left it and
+/// with the song's state as far as the block got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     /// The PCF's step `q % len` (`idiv` at 0x10016811) with a pattern length of 0: the 17
     /// waves 55, 111 and 113..127 read one past the 55 patterns ([`crate::pcf::pattern`]).
     PcfZeroLength { wave: u8 },
+    /// A 303's, the 808's or the 909's step function with a current pattern of length 0: the
+    /// unsigned `(t - base) mod (48*len)` by `div` (303 0x10025423, 808 0x10027713, 909
+    /// 0x1002AB49) divides by zero before anything is stored, so the device never leaves the
+    /// pattern; the clock's step loop (0x1001F464) is left before the last tick is stored
+    /// (0x1001F479), so every later block faults there again ([`SongDevice::step`]).
+    PatternZeroLength { device: song::Device, pattern: u8 },
+}
+
+impl Fault {
+    /// The address of the faulting division.
+    pub fn address(&self) -> u32 {
+        match self {
+            Fault::PcfZeroLength { .. } => 0x1001_6811,
+            Fault::PatternZeroLength { device, .. } => match device {
+                song::Device::Tr808 => 0x1002_7713,
+                song::Device::Tr909 => 0x1002_AB49,
+                _ => 0x1002_5423,
+            },
+        }
+    }
+}
+
+/// A step function's division by a pattern length of 0 ([`Fault::PatternZeroLength`]): the
+/// device's current pattern, 0..255.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZeroLength {
+    pub pattern: u8,
 }
 
 impl std::fmt::Display for Fault {
@@ -115,7 +143,30 @@ impl std::fmt::Display for Fault {
                 f,
                 "the PCF's wave {wave} has pattern length 0 and divides by zero (0x10016811)"
             ),
+            Fault::PatternZeroLength { device, pattern } => {
+                let name = match device {
+                    song::Device::Tb303_1 => "303 1",
+                    song::Device::Tb303_2 => "303 2",
+                    song::Device::Tr808 => "808",
+                    _ => "909",
+                };
+                write!(
+                    f,
+                    "the {name}'s pattern {} has length 0 and divides by zero (0x{:08X})",
+                    pattern_name(*pattern),
+                    self.address()
+                )
+            }
         }
+    }
+}
+
+/// A pattern's panel name, `A1`..`D8` for 0..31; past them its number.
+fn pattern_name(p: u8) -> String {
+    if p < 32 {
+        format!("{}{}", (b'A' + p / 8) as char, p % 8 + 1)
+    } else {
+        format!("{p}")
     }
 }
 
@@ -188,8 +239,12 @@ pub trait SongDevice: Send {
     /// Slot 1: the clock reached a new tick (0x1001F464): `tick` is `trunc(pos)`, `shuffled` its
     /// shuffled tick ([`crate::seq::shuffled`]), `tempo` the song's BPM*1000. Called in every
     /// block whose tick passed the last one, playing, in either mode; the 303's step function
-    /// uses `shuffled` when the pattern's shuffle flag is set (0x100253D0).
-    fn step(&mut self, _tick: i32, _shuffled: i32, _tempo: i32) {}
+    /// uses `shuffled` when the pattern's shuffle flag is set (0x100253D0). A current pattern
+    /// of length 0 is the original's divide error ([`Fault::PatternZeroLength`]): `Err`, with
+    /// nothing changed.
+    fn step(&mut self, _tick: i32, _shuffled: i32, _tempo: i32) -> Result<(), ZeroLength> {
+        Ok(())
+    }
     /// Slot 2: the position moved to `tick` (locate, the loop wrap, pattern mode). `now` is
     /// `trunc(pos)` of the song's position at the call (`sub_1001F870`), which the 303's slot 2
     /// reads instead of its argument (0x100255E9); it differs from `tick` at the loop wrap and
@@ -542,6 +597,28 @@ pub trait SendEffect: SongDevice {
     fn stack_word(&self, _out_end: Option<i32>, prev: Option<i32>) -> Option<i32> {
         prev
     }
+    /// Not in the original (task-364, the plugin's Output Routing Delay boxes): after
+    /// [`SendEffect::process`] of the same block, the per-channel echo lines. Channel c's line
+    /// starts (cleared to 0) when `start[c]` and it is not live; a live line reads its own send
+    /// `sends[c]` as the shared line reads the send bus, writes its echo into `outs[2c]` (left)
+    /// and `outs[2c + 1]` (right) instead of the master, and empties `sends[c]` to 0 (no
+    /// guard, [`EchoLines`]); a line that is not live gives 0. A send effect without lines
+    /// (this default) stops every line and gives 0.
+    fn echoes(
+        &mut self,
+        lines: &EchoLines,
+        _start: [bool; 4],
+        sends: &mut [Block; 4],
+        outs: &mut [Block],
+    ) {
+        lines.stop_all();
+        for s in sends.iter_mut() {
+            s.fill(0.0);
+        }
+        for o in outs.iter_mut() {
+            o.fill(0.0);
+        }
+    }
 }
 
 /// The song's devices, in the roles the mixer gives them.
@@ -632,6 +709,38 @@ impl Devices {
         f(&mut *self.dist);
         f(&mut *self.pcf);
         f(&mut *self.comp);
+    }
+
+    /// Slot 1 on every device in [`Devices::for_each`]'s order (the clock's step loop
+    /// 0x1001F433..0x1001F473): a step that divides by zero ends the loop there, as the
+    /// original's exception does, so the devices after it do not step.
+    pub fn step_all(&mut self, tick: i32, shuffled: i32, tempo: i32) -> Result<(), Fault> {
+        let zero = |device: song::Device| {
+            move |z: ZeroLength| Fault::PatternZeroLength {
+                device,
+                pattern: z.pattern,
+            }
+        };
+        self.mixer
+            .step(tick, shuffled, tempo)
+            .map_err(zero(song::Device::Mixer))?;
+        for (c, d) in self.channels.iter_mut().enumerate() {
+            let id = song::Device::from_id(1 + c as u8).expect("a channel's device");
+            d.step(tick, shuffled, tempo).map_err(zero(id))?;
+        }
+        self.delay
+            .step(tick, shuffled, tempo)
+            .map_err(zero(song::Device::Delay))?;
+        self.dist
+            .step(tick, shuffled, tempo)
+            .map_err(zero(song::Device::Distortion))?;
+        self.pcf
+            .step(tick, shuffled, tempo)
+            .map_err(zero(song::Device::Pcf))?;
+        self.comp
+            .step(tick, shuffled, tempo)
+            .map_err(zero(song::Device::Compressor))?;
+        Ok(())
     }
 
     /// Slot 4 on every device.
@@ -1013,9 +1122,17 @@ pub type Taps = [Block; TAP_WIDTH];
 pub const TAP_808: usize = 4;
 /// The first tap of the 909's own outputs.
 pub const TAP_909: usize = TAP_808 + crate::tr808::OUTPUTS.len();
+/// Not in the original (task-364): the first of the echo taps, two per mixer channel, the left
+/// and right echo of channel c at `TAP_ECHO + 2c` and `TAP_ECHO + 2c + 1`: its echoes when its
+/// Delay box is unchecked ([`OutputRouting::delay_to_mix`]), else 0. The taps before it are one
+/// per plugin aux output.
+pub const TAP_ECHO: usize = TAP_909 + crate::tr909::OUTPUTS.len();
 /// The tap values one frame of [`Engine::render_taps`] holds: one per mixer channel, then one
-/// per drum output.
-pub const TAP_WIDTH: usize = TAP_909 + crate::tr909::OUTPUTS.len();
+/// per drum output, then the echoes.
+pub const TAP_WIDTH: usize = TAP_ECHO + 2 * 4;
+/// The bits of [`OutputRouting::to_bits`]: one per tap before [`TAP_ECHO`], then one per mixer
+/// channel's Delay box.
+pub const ROUTING_BITS: usize = TAP_ECHO + 4;
 
 /// The taps of mixer channel c's own outputs (the 808's and the 909's; empty for the 303s).
 pub const fn drum_taps(c: usize) -> std::ops::Range<usize> {
@@ -1040,6 +1157,11 @@ pub struct OutputRouting {
     pub to_808: [bool; crate::tr808::OUTPUTS.len()],
     /// The same for the 909 ([`crate::tr909::OUTPUTS`]).
     pub to_909: [bool; crate::tr909::OUTPUTS.len()],
+    /// Not in ReWire (task-364, the Delay boxes): mixer channel c's delay send goes to the
+    /// shared send bus, so its echoes are in Mix-L/R. Off, the send goes to the channel's own
+    /// echo line ([`EchoLines`], when its process has them), whose echoes are its echo taps
+    /// ([`TAP_ECHO`]) and not in the master.
+    pub delay_to_mix: [bool; 4],
 }
 
 impl Default for OutputRouting {
@@ -1048,6 +1170,7 @@ impl Default for OutputRouting {
             to_mix: [true; 4],
             to_808: [true; crate::tr808::OUTPUTS.len()],
             to_909: [true; crate::tr909::OUTPUTS.len()],
+            delay_to_mix: [true; 4],
         }
     }
 }
@@ -1062,22 +1185,29 @@ impl OutputRouting {
         }
     }
 
-    /// The routing as bits, bit k for tap k ([`Taps`]: the mixer channels to the Mix, then
-    /// the 808's and the 909's outputs to their bus); set is in, the default all set.
+    /// The routing as bits, bit k for tap k before [`TAP_ECHO`] ([`Taps`]: the mixer channels
+    /// to the Mix, then the 808's and the 909's outputs to their bus), then bit
+    /// `TAP_ECHO + c` for channel c's Delay box; set is in, the default all set.
     pub fn to_bits(&self) -> u32 {
-        let all = self.to_mix.iter().chain(&self.to_808).chain(&self.to_909);
+        let all = self
+            .to_mix
+            .iter()
+            .chain(&self.to_808)
+            .chain(&self.to_909)
+            .chain(&self.delay_to_mix);
         all.enumerate()
             .fold(0, |b, (k, &on)| b | ((on as u32) << k))
     }
 
-    /// [`OutputRouting::to_bits`] back; bits past [`TAP_WIDTH`] are ignored.
+    /// [`OutputRouting::to_bits`] back; bits past [`ROUTING_BITS`] are ignored.
     pub fn from_bits(bits: u32) -> OutputRouting {
         let mut r = OutputRouting::default();
         let all = r
             .to_mix
             .iter_mut()
             .chain(&mut r.to_808)
-            .chain(&mut r.to_909);
+            .chain(&mut r.to_909)
+            .chain(&mut r.delay_to_mix);
         for (k, on) in all.enumerate() {
             *on = bits & (1 << k) != 0;
         }
@@ -1085,7 +1215,7 @@ impl OutputRouting {
     }
 }
 
-const _: () = assert!(TAP_WIDTH <= 32, "the routing's bits fit a u32");
+const _: () = assert!(ROUTING_BITS <= 32, "the routing's bits fit a u32");
 
 /// The drum machine's own outputs of one block ([`ChannelDevice::process_split`],
 /// [`crate::drums::render_split`]): `outs[o]` is output o's block, `to_bus[o]` whether its
@@ -1135,6 +1265,9 @@ pub struct Frame {
     pub routing: OutputRouting,
     /// Not in the original: where the drum outputs a block renders without taps go.
     scratch: Box<Taps>,
+    /// Not in the original (task-364): each mixer channel's own send bus, for its echo line
+    /// ([`OutputRouting::delay_to_mix`] off), 0 between blocks (no guard, [`EchoLines`]).
+    echo_send: [Block; 4],
 }
 
 /// What [`Engine::set_note_clock`] does to the note-mode clock ([`Frame::note_clock`]).
@@ -1200,6 +1333,7 @@ impl Frame {
             note_clock: None,
             routing: OutputRouting::default(),
             scratch: Box::new([[0.0; BLOCK]; TAP_WIDTH]),
+            echo_send: [[0.0; BLOCK]; 4],
         }
     }
 
@@ -1236,12 +1370,19 @@ impl Frame {
         };
         for (c, ch) in self.state.channels.iter_mut().enumerate() {
             let cp = p.channels[c];
-            let lev = if cp.enabled != 0 { cp.level } else { 0 } as usize;
-            let pg = pan[lev][cp.pan as usize];
+            // 0x10012C9A..0x10012CA7 `PAN[level*128 + pan]`, 0x10012CCD/0x10012D1A `T[level]`,
+            // 0x10012CD4 `T[send]`, no bound: each byte above 127 is clamped to 127 (OB-29,
+            // task-340 A)
+            let lev = if cp.enabled != 0 {
+                cp.level.min(127)
+            } else {
+                0
+            } as usize;
+            let pg = pan[lev][cp.pan.min(127) as usize];
             // 0x10012C8C..0x10012CBC: fld 1e-6; fadd PAN[0] → +0xA8; fadd PAN[1] → +0xA4
             ch.target_l = st(OFFSET as f64 + pg[0] as f64);
             ch.target_r = st(OFFSET as f64 + pg[1] as f64);
-            let ts = t[cp.send as usize] as f64;
+            let ts = t[cp.send.min(127) as usize] as f64;
             ch.send = if !self.vintage {
                 // 0x10012CCD: T[lev] * T[send] + 1e-6
                 st(t[lev] as f64 * ts + OFFSET as f64)
@@ -1263,9 +1404,10 @@ impl Frame {
         self.devices.dist.update(&ctx);
         self.devices.pcf.update(&ctx);
         self.devices.comp.update(&ctx);
-        // 0x100130D7: 2 * T[master] + 1e-6
+        // 0x100130D7: 2 * T[master] + 1e-6; 0x100130DF reads `T[master]` with no bound: a byte
+        // above 127 is clamped to 127 (OB-29)
         self.state.master_target =
-            st(MASTER_SCALE as f64 * t[p.master as usize] as f64 + OFFSET as f64);
+            st(MASTER_SCALE as f64 * t[p.master.min(127) as usize] as f64 + OFFSET as f64);
         self.state.master_comp = p.comp_id == 1;
         // 0x10013189..0x100131FD: the master meters (an integer compare of the float bits)
         for k in 0..2 {
@@ -1280,6 +1422,18 @@ impl Frame {
         for k in 0..2 {
             self.state.master_peak[k] = st(self.state.master_peak[k] as f64 * METER_DECAY as f64);
         }
+    }
+
+    /// Not in the original (task-358, the plugin's preview): mixer channel c's L and R gains
+    /// jump to their targets, f32 copies of the last mixer update's (`+0xA8`, `+0xA4` into
+    /// `+0xB0`, `+0xAC`). A channel out of Mix-L/R keeps its gains frozen ([`OutputRouting`],
+    /// quirk Q-6); the plugin's preview, which puts every channel in the Mix, snaps them so
+    /// that the channel enters at its level and pan instead of gliding from stale gains. The
+    /// next block's smoothing then starts from the targets.
+    pub fn snap_gains(&mut self, c: usize) {
+        let ch = &mut self.state.channels[c];
+        ch.gain_l = ch.target_l;
+        ch.gain_r = ch.target_r;
     }
 
     /// The mixer block `sub_10013444`: one block into the master buses `l` and `r`. A
@@ -1315,7 +1469,7 @@ impl Frame {
             self.stack_word = Some(self.devices.mixer.live.comp_id as i32);
         }
         self.state.counter = self.state.counter.wrapping_add(1);
-        if self.seq.tick(&mut self.devices) {
+        if self.seq.tick(&mut self.devices)? {
             // 0x1001F3B3: the tempo (globals +4) the step loop passes, into its local there
             self.stack_word = Some(self.seq.globals.tempo as i32);
         }
@@ -1335,6 +1489,8 @@ impl Frame {
         let bus = &mut self.bus;
         let routing = self.routing;
         let copy = taps.is_some();
+        // task-364: the per-channel echo lines, when the process has them
+        let echo = self.devices.process.echo_lines().is_some();
         for (c, ch) in self.state.channels.iter_mut().enumerate() {
             // task-300: the drum machine's own outputs, when they are tapped or some leave the
             // bus; else the export's render
@@ -1409,9 +1565,15 @@ impl Frame {
             if v > ch.peak {
                 ch.peak = v;
             }
-            // 0x10013650: send += bus * sendGain
+            // 0x1001364A..0x1001369D (entered at 0x10013650): send += bus * sendGain; task-364:
+            // into the channel's own send bus when its Delay box is unchecked
+            let send = if echo && !routing.delay_to_mix[c] {
+                &mut self.echo_send[c]
+            } else {
+                &mut self.state.send
+            };
             let sg = ch.send as f64;
-            for (s, &b) in self.state.send.iter_mut().zip(bus.iter()) {
+            for (s, &b) in send.iter_mut().zip(bus.iter()) {
                 *s = st(b as f64 * sg + *s as f64);
             }
             // task-300: a channel out of Mix-L/R skips the smoothing and the pan and mix loop,
@@ -1445,6 +1607,28 @@ impl Frame {
         ctx.stack_word = None;
         self.devices.delay.process(&mut self.state.send, l, r, &ctx);
         self.stack_word = self.devices.delay.stack_word(self.out_end, self.stack_word);
+        // task-364: the echo lines of the channels whose echoes leave the Mix, with this
+        // block's delay settings; their echoes go to the echo taps, not to the master
+        let outs = match taps {
+            Some(t) => Some(&mut t[TAP_ECHO..]),
+            None if echo => Some(&mut self.scratch[TAP_ECHO..]),
+            None => None,
+        };
+        if let Some(outs) = outs {
+            let start = routing.delay_to_mix.map(|on| !on);
+            match self.devices.process.echo_lines() {
+                Some(lines) if lines.any_live() || start.contains(&true) => {
+                    self.devices
+                        .delay
+                        .echoes(lines, start, &mut self.echo_send, outs);
+                }
+                _ => {
+                    for o in outs.iter_mut() {
+                        o.fill(0.0);
+                    }
+                }
+            }
+        }
         // 0x10013883: the compressor on the master
         if self.state.master_comp {
             self.devices.comp.process_stereo(l, r, &ctx);
@@ -2067,6 +2251,12 @@ impl Engine {
     /// Song msg 35 `{4,v}`: the tempo, BPM*1000.
     pub fn set_tempo(&mut self, v: u32) {
         self.frame.seq.set_tempo(v);
+    }
+
+    /// Not in the original (task-347): the song stops at the loop end instead of wrapping
+    /// ([`crate::seq::Sequencer::stop_at_loop_end`]).
+    pub fn set_stop_at_loop_end(&mut self, on: bool) {
+        self.frame.seq.stop_at_loop_end = on;
     }
 
     /// Song msg 35 `{12,v}`: the loop start in ticks.

@@ -51,8 +51,11 @@ and Windows.
   - `orb-play` (also `orb play`, which runs it from the folder of `orb`): play a song without
     the UI. `orb` itself uses no audio output, so it runs on a server or in a container;
   - `orb info`: print a song's facts (format, title, mod, tempo, loop), also as JSON;
+  - `orb levels`: measure a song or a render per bar (peak, RMS, brightness, clipping), per
+    16th, per section or one machine alone;
   - `orb to-json` and `orb from-json`: a song as readable, editable JSON and back
-    (`orb help song-json`);
+    (`orb help song-json`), and a guide to writing songs that sound good in it
+    (`orb help composing`);
   - `orb mod`: recrypt mods, and unpack a mod to a folder or pack one from it.
 - **Packages** for macOS (Apple silicon and Intel), Windows (x64 and ARM64) and Linux (x86_64 and
   ARM64).
@@ -70,7 +73,9 @@ and Windows.
 ## The plugin
 
 OpenRB-338 also comes as an instrument plugin in the VST 3 format (`OpenRB-338.vst3`), with the
-same engine and panel inside a DAW. Quick start step 2 installs it;
+same engine and panel inside a DAW, and ReBirth's four effects come as effect plugins of their own
+in the same bundle (OpenRB-338 PCF, Distortion, Delay and Compressor). Quick start step 2
+installs it;
 [docs/plugin_usage.md](docs/plugin_usage.md) is the guide to its modes and MIDI mappings (also
 in the plugin: Help > Plugin Usage), and docs/plugin.md describes how it works.
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::frame::BLOCK;
+use crate::frame::ZeroLength;
 use crate::samples::{COUNT, FIRST_ID, Retired};
 use crate::song::Device;
 
@@ -74,7 +75,7 @@ fn accent_and_the_simple_instruments() {
     p[RS_LEVEL] = 100;
     p[CB_LEVEL] = 50;
     let mut d = device(p, &[row(&[AC, RS, CP, CB]), row(&[RS])]);
-    d.step(0, 0, 0);
+    d.step(0, 0, 0).unwrap();
     // f32(1 * 127 * 0.03125 + 1)
     assert_eq!(d.accent, 4.96875);
     let lev = |l: f64| ((((K64 * l) * l) * LEVEL_SCALE as f64) * 4.96875) as f32;
@@ -91,10 +92,10 @@ fn accent_and_the_simple_instruments() {
     assert_eq!((d.simple[0].v.m, d.simple[0].v.hold), (1.0, 0));
     // the same step again does not retrigger; the next one does, without the accent
     d.simple[0].v.g = 0.0;
-    d.step(24, 24, 0);
+    d.step(24, 24, 0).unwrap();
     assert_eq!(d.simple[0].v.g, 0.0);
     d.live[RS_SELECT] = 1;
-    d.step(48, 48, 0);
+    d.step(48, 48, 0).unwrap();
     assert_eq!(d.accent, 1.0);
     assert_eq!(slot_of(&d.simple[0].v.sample), slot::RS as i16);
 }
@@ -106,7 +107,7 @@ fn open_hihat_holds_and_the_closed_hihat_chokes_it() {
     p[OH_DECAY] = 10;
     p[CH_LEVEL] = 100;
     let mut d = device(p, &[row(&[OH]), row(&[OH, CH])]);
-    d.step(0, 0, 0);
+    d.step(0, 0, 0).unwrap();
     let oh = &d.simple[3].v;
     assert_eq!(
         (oh.hold, oh.m, slot_of(&oh.sample)),
@@ -116,7 +117,7 @@ fn open_hihat_holds_and_the_closed_hihat_chokes_it() {
     let g = (((K64 * 50.0) * 50.0) * LEVEL_SCALE as f64) as f32;
     assert_eq!(oh.g, (g as f64 / 32768.0) as f32);
     // OH then CH on one step: CH clears every SIMPLE voice's hold, OH's included
-    d.step(48, 48, 0);
+    d.step(48, 48, 0).unwrap();
     assert_eq!((d.simple[3].v.hold, d.simple[3].v.active), (0, true));
     let ch = &d.simple[4].v;
     // (2 * 100) / 3 = 66
@@ -135,7 +136,7 @@ fn bass_drum_alternates_voices_through_the_global_flag() {
     p[BD_DECAY] = 64;
     let mut d = device(p, &[row(&[BD]), row(&[BD]), row(&[BD])]);
     let pr = d.process.clone();
-    d.step(0, 0, 0);
+    d.step(0, 0, 0).unwrap();
     let c = TR808_TONE[4];
     let x = ((K64 * 100.0) * 100.0) * LEVEL_SCALE as f64;
     let g = ((1.0 - c as f64) * x) as f32;
@@ -143,7 +144,7 @@ fn bass_drum_alternates_voices_through_the_global_flag() {
     assert_eq!((a.v.active, a.c, a.v.m), (true, c, TR808_DECAY[8]));
     assert_eq!(a.v.g, (g as f64 / 32768.0) as f32);
     assert_eq!((d.filter[1].v.m, pr.bd_808()), (BD_FADE, 1));
-    d.step(48, 48, 0);
+    d.step(48, 48, 0).unwrap();
     assert_eq!(
         (d.filter[1].v.active, d.filter[0].v.m, pr.bd_808()),
         (true, BD_FADE, 0)
@@ -151,7 +152,7 @@ fn bass_drum_alternates_voices_through_the_global_flag() {
     // a preset flag picks voice B first
     let mut d = device(p, &[row(&[BD])]);
     d.process.set_bd_808(1);
-    d.step(0, 0, 0);
+    d.step(0, 0, 0).unwrap();
     assert!(d.filter[1].v.active && !d.filter[0].v.active);
 }
 
@@ -165,7 +166,7 @@ fn snare_noise_follows_seq808_at_the_global_counter() {
     let mut d = device(p, &steps);
     let mut noise = Vec::new();
     for s in 0..5 {
-        d.step(48 * s, 48 * s, 0);
+        d.step(48 * s, 48 * s, 0).unwrap();
         noise.push(slot_of(&d.dual.b));
     }
     // counter 1..5: SEQ808 = 1, 2, 3, 1, 0 -> noise slots 8, 9, 10, 8, 7
@@ -189,7 +190,7 @@ fn toms_pick_the_tom_or_the_conga_and_the_tune_step() {
     p[HT_LEVEL] = 80;
     p[HT_LEVEL + 1] = 127;
     let mut d = device(p, &[row(&[LT, MT, HT])]);
-    d.step(0, 0, 0);
+    d.step(0, 0, 0).unwrap();
     let t = crate::tables::tr808_tom_step();
     let slots: Vec<i16> = d.pitched.iter().map(|v| slot_of(&v.v.sample)).collect();
     assert_eq!(slots, [slot::LC as i16, slot::MT as i16, slot::HC as i16]);
@@ -206,14 +207,14 @@ fn disabled_or_pattern_change_at_the_bar_line() {
     let mut d = device(DEFAULT_PARAMS, &[row(&[CB])]);
     d.live[ENABLED] = 0;
     // the enable is latched only at the bar line
-    d.step(0, 0, 0);
+    d.step(0, 0, 0).unwrap();
     assert!(!d.simple[2].v.active);
     d.live[ENABLED] = 1;
     d.live[PATTERN] = 1;
     // step 15, then the wrap to step 0 at the next bar line
-    d.step(720, 720, 0);
+    d.step(720, 720, 0).unwrap();
     assert_eq!(d.cur_pattern, 0);
-    d.step(768, 768, 0);
+    d.step(768, 768, 0).unwrap();
     assert!(!d.wrapped);
     assert_eq!((d.cur_pattern, d.pat_start, d.enabled), (1, 768, 1));
     // pattern 1 is empty
@@ -236,7 +237,7 @@ fn audio_zeroes_the_bus_and_sums_in_order() {
     let mut bus = [5.0; BLOCK];
     d.process(&mut bus, &ctx);
     assert_eq!(bus, [0.0; BLOCK]);
-    d.step(0, 0, 0);
+    d.step(0, 0, 0).unwrap();
     d.process(&mut bus, &ctx);
     let g = d.simple[2].v.g;
     assert_eq!(bus[0], (g as f64 * slot::CB as f64) as f32);
@@ -317,7 +318,7 @@ fn set_samples_silences_then_replaces_the_table() {
     let mut p = DEFAULT_PARAMS;
     p[RS_LEVEL] = 100;
     let mut d = device(p, &[row(&[BD, SD, LT, RS]), row(&[RS])]);
-    d.step(0, 0, 0);
+    d.step(0, 0, 0).unwrap();
     assert!(d.simple[0].v.active && d.dual.v.active && d.pitched[0].v.active);
     let old = d.samples.clone();
     let new = negative_set();
@@ -332,7 +333,56 @@ fn set_samples_silences_then_replaces_the_table() {
     assert!(Arc::ptr_eq(r.sets().next().unwrap(), &old));
     assert_eq!(r.samples().count(), 5);
     // the next step: CL (selector 0) from the new table
-    d.step(48, 48, 0);
+    d.step(48, 48, 0).unwrap();
     assert!(d.simple[0].v.active);
     assert_eq!(slot_of(&d.simple[0].v.sample), -(slot::CL as i16));
+}
+
+/// A length of 0 is the step function's `div` fault (task-337, OB-27), before anything is
+/// stored.
+#[test]
+fn a_zero_length_faults_before_any_store() {
+    let mut d = device(DEFAULT_PARAMS, &[]);
+    d.patterns[1] = 0;
+    let before = (d.live, d.last_pos, d.wrapped);
+    assert_eq!(d.step(0, 0, 120_000), Err(ZeroLength { pattern: 0 }));
+    assert_eq!((d.live, d.last_pos, d.wrapped), before);
+}
+
+/// A step past the 16th reads the bytes after its pattern (task-337, OB-27): step 16 is the
+/// next pattern's header (AC = its shuffle flag, BD = its length) and its step 0 two bytes off;
+/// after pattern 31 the live block (`+0x1890`), then 0.
+#[test]
+fn steps_past_the_16th_read_after_the_pattern() {
+    let mut d = device(DEFAULT_PARAMS, &[]);
+    let row = |d: &Tr808, p: usize, s: usize| -> [u8; 12] {
+        std::array::from_fn(|i| d.object_byte(p * PATTERN_LEN + 2 + 12 * s + i))
+    };
+    d.patterns[PATTERN_LEN + 2] = 3;
+    assert_eq!(row(&d, 0, 16), [0, 16, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let l = d.live;
+    assert_eq!(row(&d, 31, 16)[..], l[..12]);
+    assert_eq!(row(&d, 31, 17)[..], l[12..24]);
+    let r = row(&d, 31, 18);
+    assert_eq!(r[..l.len() - 24], l[24..]);
+    assert!(r[l.len() - 24..].iter().all(|&b| b == 0));
+    assert_eq!(row(&d, 31, 19), [0; 12]);
+}
+
+/// A pattern number above 31 (a song file's pattern byte, OB-29, task-341) reads its header
+/// past the 32 patterns as the step function does: pattern 32's is the first two bytes of the
+/// live block, from 33 on the zeros past it (task-339 A), a length of 0 and so the step's
+/// divide error.
+#[test]
+fn pattern_numbers_past_31_read_after_the_patterns() {
+    let mut d = device(DEFAULT_PARAMS, &[]);
+    d.patterns[PATTERN_LEN * 31 + 1] = 9;
+    assert_eq!(d.header(31), [0, 9]);
+    let l = d.live;
+    assert_eq!(d.header(32), [l[0], l[1]]);
+    for p in [33, 128, 255] {
+        assert_eq!(d.header(p), [0, 0], "pattern {p}");
+        d.cur_pattern = p;
+        assert_eq!(d.step(0, 0, 120_000), Err(ZeroLength { pattern: p }));
+    }
 }

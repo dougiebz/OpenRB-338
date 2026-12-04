@@ -3299,27 +3299,27 @@ fn the_last_event_row_follows_a_recording_and_save() {
         let mut h = Harness::new();
         h.app.settings.startup_sound = false;
         h.open(&src);
-        let was = h.app.song_info().last_event_bar;
+        let was = h.app.song_info().last_event;
         record_moves(&mut h, 400);
         let link = h.app.link.as_ref().unwrap();
         let rec = link.recorded_tracks().unwrap();
         let tick = rec.iter().flatten().map(|e| e.tick as u32).max().unwrap();
         let after = h.app.song_info();
         let name = src.display();
-        assert_eq!(after.last_event_bar, Some(tick / 768 + 1), "{name}");
-        assert_ne!(after.last_event_bar, was, "{name}: past the old last event");
+        assert_eq!(
+            after.last_event,
+            Some(rbs::json::position_name(tick / 24)),
+            "{name}"
+        );
+        assert_ne!(after.last_event, was, "{name}: past the old last event");
         let saved = dir.path().join("saved.rbs");
         h.app.save_to(&saved);
         assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
         // the document is the file now: the row is the file's
-        assert_eq!(
-            h.app.song_info().last_event_bar,
-            after.last_event_bar,
-            "{name}"
-        );
+        assert_eq!(h.app.song_info().last_event, after.last_event, "{name}");
         assert_eq!(h.app.song_info().version, "4.2");
         let facts = orb_cli::info::SongFacts::of_file(&saved).unwrap();
-        assert_eq!(h.app.song_info().last_event_bar, facts.last_event_bar());
+        assert_eq!(h.app.song_info().last_event, facts.last_event());
         assert_eq!(read_rbs(&saved).tracks, h.app.doc.source.tracks, "{name}");
     }
 }
@@ -3347,18 +3347,18 @@ fn the_last_event_row_is_the_engine_tracks_before_and_after_save() {
     std::fs::write(&src, song.write().unwrap()).unwrap();
     let file = orb_cli::info::SongFacts::of_file(&src).unwrap();
     // `orb info` reads the file as the engine does (task-334): no bar 1001 either
-    assert_eq!(file.last_event_bar(), Some(3));
+    assert_eq!(file.last_event().as_deref(), Some("3.4"));
     let mut h = Harness::new();
     h.app.settings.startup_sound = false;
     h.app.open_now(&src);
     assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
-    assert_eq!(h.app.song_info().last_event_bar, Some(3));
+    assert_eq!(h.app.song_info().last_event.as_deref(), Some("3.4"));
     let saved = dir.path().join("saved.rbs");
     h.app.save_to(&saved);
     assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
-    assert_eq!(h.app.song_info().last_event_bar, Some(3));
+    assert_eq!(h.app.song_info().last_event.as_deref(), Some("3.4"));
     let facts = orb_cli::info::SongFacts::of_file(&saved).unwrap();
-    assert_eq!(facts.last_event_bar(), Some(3));
+    assert_eq!(facts.last_event().as_deref(), Some("3.4"));
 }
 
 /// task-131: Save twice (the second Save takes the first file's bytes as its base), then change

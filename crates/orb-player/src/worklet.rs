@@ -111,34 +111,14 @@ impl Host {
                 self.kits.remove(&id);
             }
             ToWorklet::Command(c) => self.backlog.push_back(c),
-            ToWorklet::Load(l) => {
-                let Some((p, _)) = &self.player else {
-                    return self.fail("a load before the player's start".into());
-                };
-                let kit = l.kit.and_then(|k| self.kits.get(&k).cloned());
-                let built = match &l.image {
-                    None => Ok(p.build_new(kit)),
-                    Some(i) => p.build_from(i, kit),
-                };
-                let mut e = match built {
-                    Ok(e) => e,
-                    // the UI built the same song and does not send a refused one
-                    Err(r) => return self.fail(format!("a load refused in the worklet: {r:?}")),
-                };
-                for (c, d) in PATTERN_DEVICES.into_iter().enumerate() {
-                    let edits: Vec<(u8, Vec<u8>)> = match e.frame.devices.channels[c].patterns_mut()
-                    {
-                        Some(built) => wire::changed_patterns(d, &l.patterns[c], built)
-                            .map(|(i, b)| (i, b.to_vec()))
-                            .collect(),
-                        None => Vec::new(),
-                    };
-                    for (i, b) in edits {
-                        e.pattern(d, i, &b);
-                    }
-                }
-                self.backlog.push_back(Command::Load(e));
-            }
+            ToWorklet::Load(l) => match self.build(&l) {
+                Ok(e) => self.backlog.push_back(Command::Load(e)),
+                Err(e) => return self.fail(e),
+            },
+            ToWorklet::Next { id, load } => match self.build(&load) {
+                Ok(song) => self.backlog.push_back(Command::Next { id, song }),
+                Err(e) => return self.fail(e),
+            },
             ToWorklet::Mod(id) => match self.kits.get(&id) {
                 Some(s) => self
                     .backlog
@@ -153,6 +133,35 @@ impl Host {
             },
         }
         self.flush();
+    }
+
+    /// The engine of a [`wire::Load`] (of [`ToWorklet::Load`] or [`ToWorklet::Next`]).
+    fn build(&self, l: &wire::Load) -> Result<Box<orb_engine::frame::Engine>, String> {
+        let Some((p, _)) = &self.player else {
+            return Err("a load before the player's start".into());
+        };
+        let kit = l.kit.and_then(|k| self.kits.get(&k).cloned());
+        let built = match &l.image {
+            None => Ok(p.build_new(kit)),
+            Some(i) => p.build_from(i, kit),
+        };
+        let mut e = match built {
+            Ok(e) => e,
+            // the UI built the same song and does not send a refused one
+            Err(r) => return Err(format!("a load refused in the worklet: {r:?}")),
+        };
+        for (c, d) in PATTERN_DEVICES.into_iter().enumerate() {
+            let edits: Vec<(u8, Vec<u8>)> = match e.frame.devices.channels[c].patterns_mut() {
+                Some(built) => wire::changed_patterns(d, &l.patterns[c], built)
+                    .map(|(i, b)| (i, b.to_vec()))
+                    .collect(),
+                None => Vec::new(),
+            };
+            for (i, b) in edits {
+                e.pattern(d, i, &b);
+            }
+        }
+        Ok(e)
     }
 
     /// Moves the backlog into the player's queue, as far as it takes.

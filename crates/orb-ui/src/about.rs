@@ -165,77 +165,84 @@ impl App {
             self.about_start = Some(now);
         }
         let t = logo_anim::time_now(now, self.about_start.filter(|_| self.logo_anim));
-        let mut open = true;
-        // centered the way File > Info is (info.rs): pivot, default place, an id per open
-        egui::Window::new(format!("About {NAME}"))
-            .id(self.about_id())
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            // the default frame, like every other window (task-235): a zero inner margin
-            // made the title bar flat and tight against the edge
-            .show(ctx, |ui| {
-                // The layout of the mockup session (task-115), points from the top left of
-                // the content: the icon, the wordmark at 2x, and under its subtitle the
-                // version and the link, left-aligned. The images are SVG, so the loader
-                // rasterizes them at the window's pixel density.
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(CONTENT_W, CONTENT_H), egui::Sense::hover());
-                let at = |x: f32, y: f32| rect.min + egui::vec2(x, y);
-                // the icon fades in with the logo's animation (task-114)
-                let icon_a = t.map_or(1.0, |t| logo_anim::Frame::at(t).icon);
-                app::paint_part_tinted(
-                    ui,
-                    ICON_PART,
-                    egui::Rect::from_min_size(at(18.0, ICON_Y), egui::vec2(ICON_SIZE, ICON_SIZE)),
-                    egui::Color32::WHITE.gamma_multiply(icon_a),
-                );
-                // only the wordmark sits on the panel's gray (task-179); the rest of the
-                // window keeps its own colors
-                let (px, py, pw, ph) = PLATE;
-                app::paint_part_tinted(
-                    ui,
-                    PLATE_PART,
-                    egui::Rect::from_min_size(at(px, py), egui::vec2(pw, ph)),
-                    egui::Color32::WHITE,
-                );
-                let logo_size = egui::vec2(LOGO_W, LOGO_H) * LOGO_SCALE;
-                logo_anim::paint_logo(ui, egui::Rect::from_min_size(at(92.0, 14.0), logo_size), t);
-                let line_at = |ui: &mut egui::Ui, x: f32, y: f32, f: &dyn Fn(&mut egui::Ui)| {
-                    let r = egui::Rect::from_min_size(at(x, y), egui::vec2(CONTENT_W - x, 18.0));
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(r), f);
-                };
-                let line = |ui: &mut egui::Ui, y: f32, f: &dyn Fn(&mut egui::Ui)| {
-                    line_at(ui, TEXT_X, y, f);
-                };
-                line(ui, ROW0, &|ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(RichText::new(format!("Version {VERSION}")).color(INK_DIM));
-                        copy_button(ui);
-                    });
-                });
-                line(ui, ROW0 + 22.0, &|ui| {
-                    ui.hyperlink_to(URL, URL);
-                });
-                for (i, (label, url)) in COLLECTIONS.into_iter().enumerate() {
-                    // the label and the link each in a rect of their own, so the links start at
-                    // exactly the same x whatever the width of the label
-                    let y = ROW0 + 44.0 + 22.0 * i as f32;
-                    line(ui, y, &|ui| {
-                        ui.label(RichText::new(label).color(INK_DIM));
-                    });
-                    line_at(ui, TEXT_X + LABEL_W, y, &|ui| {
-                        ui.hyperlink_to(url, url);
-                    });
-                }
-            });
-        if !open {
+        if !window(ctx, self.about_id(), NAME, t) {
             self.about_open = false;
         }
     }
+}
+
+/// The About window of the program `name` ("OpenRB-338", or an effect plugin's name, task-351)
+/// at the logo animation's time `t` (`None`: its final state), with the window id `id`; false
+/// when its close button was clicked.
+pub fn window(ctx: &Context, id: egui::Id, name: &str, t: Option<f32>) -> bool {
+    let mut open = true;
+    // centered the way File > Info is (info.rs): pivot, default place, an id per open
+    egui::Window::new(format!("About {name}"))
+        .id(id)
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+        // the default frame, like every other window (task-235): a zero inner margin
+        // made the title bar flat and tight against the edge
+        .show(ctx, |ui| {
+            // The layout of the mockup session (task-115), points from the top left of
+            // the content: the icon, the wordmark at 2x, and under its subtitle the
+            // version and the link, left-aligned. The images are SVG, so the loader
+            // rasterizes them at the window's pixel density.
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(CONTENT_W, CONTENT_H), egui::Sense::hover());
+            let at = |x: f32, y: f32| rect.min + egui::vec2(x, y);
+            // the icon fades in with the logo's animation (task-114)
+            let icon_a = t.map_or(1.0, |t| logo_anim::Frame::at(t).icon);
+            app::paint_part_tinted(
+                ui,
+                ICON_PART,
+                egui::Rect::from_min_size(at(18.0, ICON_Y), egui::vec2(ICON_SIZE, ICON_SIZE)),
+                egui::Color32::WHITE.gamma_multiply(icon_a),
+            );
+            // only the wordmark sits on the panel's gray (task-179); the rest of the
+            // window keeps its own colors
+            let (px, py, pw, ph) = PLATE;
+            app::paint_part_tinted(
+                ui,
+                PLATE_PART,
+                egui::Rect::from_min_size(at(px, py), egui::vec2(pw, ph)),
+                egui::Color32::WHITE,
+            );
+            let logo_size = egui::vec2(LOGO_W, LOGO_H) * LOGO_SCALE;
+            logo_anim::paint_logo(ui, egui::Rect::from_min_size(at(92.0, 14.0), logo_size), t);
+            let line_at = |ui: &mut egui::Ui, x: f32, y: f32, f: &dyn Fn(&mut egui::Ui)| {
+                let r = egui::Rect::from_min_size(at(x, y), egui::vec2(CONTENT_W - x, 18.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(r), f);
+            };
+            let line = |ui: &mut egui::Ui, y: f32, f: &dyn Fn(&mut egui::Ui)| {
+                line_at(ui, TEXT_X, y, f);
+            };
+            line(ui, ROW0, &|ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(RichText::new(format!("Version {VERSION}")).color(INK_DIM));
+                    copy_button(ui);
+                });
+            });
+            line(ui, ROW0 + 22.0, &|ui| {
+                ui.hyperlink_to(URL, URL);
+            });
+            for (i, (label, url)) in COLLECTIONS.into_iter().enumerate() {
+                // the label and the link each in a rect of their own, so the links start at
+                // exactly the same x whatever the width of the label
+                let y = ROW0 + 44.0 + 22.0 * i as f32;
+                line(ui, y, &|ui| {
+                    ui.label(RichText::new(label).color(INK_DIM));
+                });
+                line_at(ui, TEXT_X + LABEL_W, y, &|ui| {
+                    ui.hyperlink_to(url, url);
+                });
+            }
+        });
+    open
 }
 
 #[cfg(test)]

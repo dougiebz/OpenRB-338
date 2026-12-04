@@ -1,5 +1,6 @@
 use super::*;
 use crate::frame::BLOCK;
+use crate::frame::ZeroLength;
 use crate::song::Device;
 
 /// A pattern payload (msg 39) with pattern 0 = `steps` (len 16, no shuffle) and pattern 1 all
@@ -130,19 +131,59 @@ fn rest_sets_pitch_but_not_the_gate() {
     assert_eq!(d.pitch_target, ((5 * 64 + 3072) * 16) as u32);
 }
 
+/// A length of 0 is the `div` fault at 0x10025423 (task-337, OB-27), before anything is stored.
+#[test]
+fn a_zero_length_faults_before_any_store() {
+    let mut d = device(&[NOTE, NOTE]);
+    d.start(0);
+    d.step(0, 0, 120_000).unwrap();
+    d.patterns[1] = 0;
+    let before = (d.live, d.last_pos, d.gate_off, d.wrapped, d.gate);
+    assert_eq!(d.step(48, 48, 120_000), Err(ZeroLength { pattern: 0 }));
+    assert_eq!((d.live, d.last_pos, d.gate_off, d.wrapped, d.gate), before);
+}
+
+/// A step past the 16th reads the bytes after its pattern (task-337, OB-27): the next pattern's
+/// header and steps two bytes off, after pattern 31 the live block (`+0xC7C`), then 0.
+#[test]
+fn steps_past_the_16th_read_after_the_pattern() {
+    let mut d = device(&[]);
+    let step = |d: &Tb303, p: usize, s: usize| -> [u8; 6] {
+        std::array::from_fn(|i| d.object_byte(p * PATTERN_LEN + 2 + 6 * s + i))
+    };
+    // pattern 1's header (shuffle 0, length 16), then its step 0 (a rest) from byte 0
+    d.patterns[PATTERN_LEN + 2] = 5;
+    assert_eq!(step(&d, 0, 16), [0, 16, 5, 0, 0, 0]);
+    assert_eq!(step(&d, 0, 17), [0, 1, 0, 0, 0, 0]);
+    // pattern 31's steps 16 and 17 are the live block, step 18 is past it
+    d.live[LAST_STEP] = 9;
+    let l = d.live;
+    assert_eq!(step(&d, 31, 16), [l[0], l[1], l[2], l[3], l[4], l[5]]);
+    assert_eq!(step(&d, 31, 17), [l[6], l[7], l[8], 9, 0, 0]);
+    assert_eq!(step(&d, 31, 18), [0; 6]);
+    // a pattern of length 17 plays its step 16: note 0 with rest 0 opens the gate, the slide
+    // byte 16 sets the slide
+    d.patterns[1] = 17;
+    d.start(0);
+    for s in 0..=16 {
+        d.step(48 * s, 48 * s, 120_000).unwrap();
+    }
+    assert_eq!((d.live[LAST_STEP], d.gate, d.slide), (16, 1.0, true));
+}
+
 #[test]
 fn gate_off_after_half_a_step() {
     let mut d = device(&[NOTE, NOTE]);
     d.start(0);
-    d.step(0, 0, 120_000);
+    d.step(0, 0, 120_000).unwrap();
     assert_eq!((d.gate, d.gate_off), (1.0, 24));
-    d.step(23, 23, 120_000);
+    d.step(23, 23, 120_000).unwrap();
     assert_eq!(d.gate, 1.0);
-    d.step(24, 24, 120_000);
+    d.step(24, 24, 120_000).unwrap();
     assert_eq!((d.gate, d.gate_off), (0.0, -1));
     assert_eq!((d.amp_in, d.amp_fb), AMP_OFF_20);
     // the next step triggers again
-    d.step(48, 48, 120_000);
+    d.step(48, 48, 120_000).unwrap();
     assert_eq!((d.gate, d.gate_off, d.live[LAST_STEP]), (1.0, 72, 1));
 }
 
@@ -150,15 +191,15 @@ fn gate_off_after_half_a_step() {
 fn slide_ties_into_the_next_step() {
     let mut d = device(&[SLIDE, NOTE, REST]);
     d.start(0);
-    d.step(0, 0, 120_000);
-    d.step(30, 30, 120_000);
+    d.step(0, 0, 120_000).unwrap();
+    d.step(30, 30, 120_000).unwrap();
     // the note-off is skipped: the gate stays open across the slide
     assert_eq!(d.gate, 1.0);
     d.env = 0.5;
-    d.step(48, 48, 120_000);
+    d.step(48, 48, 120_000).unwrap();
     // the slid-into note does not restart the envelope or the pitch
     assert_eq!((d.env, d.slide), (0.5, false));
-    d.step(72, 72, 120_000);
+    d.step(72, 72, 120_000).unwrap();
     assert_eq!(d.gate, 0.0);
 }
 
@@ -167,15 +208,15 @@ fn pattern_changes_at_the_bar_line() {
     let mut d = device(&[NOTE; 16]);
     d.song_mode = true;
     d.start(0);
-    d.step(0, 0, 120_000);
+    d.step(0, 0, 120_000).unwrap();
     d.set_param(PATTERN as u8, 1);
-    d.step(48, 48, 120_000);
+    d.step(48, 48, 120_000).unwrap();
     assert_eq!(d.cur_pattern, 0);
-    d.step(768, 768, 120_000);
+    d.step(768, 768, 120_000).unwrap();
     assert_eq!((d.cur_pattern, d.pat_start), (1, 768));
     // pattern 1 is all rests: the gate stays closed
-    d.step(800, 800, 120_000);
-    d.step(816, 816, 120_000);
+    d.step(800, 800, 120_000).unwrap();
+    d.step(816, 816, 120_000).unwrap();
     assert_eq!(d.gate, 0.0);
 }
 
@@ -184,11 +225,11 @@ fn shuffle_flag_selects_the_shuffled_tick() {
     let mut d = device(&[NOTE, NOTE]);
     d.patterns[0] = 1;
     d.start(0);
-    d.step(0, 0, 120_000);
+    d.step(0, 0, 120_000).unwrap();
     // tick 48 shuffled to 40 is still step 0
-    d.step(48, 40, 120_000);
+    d.step(48, 40, 120_000).unwrap();
     assert_eq!(d.live[LAST_STEP], 0);
-    d.step(60, 48, 120_000);
+    d.step(60, 48, 120_000).unwrap();
     assert_eq!(d.live[LAST_STEP], 1);
 }
 
@@ -294,7 +335,7 @@ fn a_note_sounds_in_both_models() {
         let mut d = device(&[NOTE]);
         d.vintage = vintage;
         d.start(0);
-        d.step(0, 0, 120_000);
+        d.step(0, 0, 120_000).unwrap();
         let mut peak = 0.0f32;
         for _ in 0..20 {
             let mut bus = [0.0f32; BLOCK];
@@ -305,5 +346,23 @@ fn a_note_sounds_in_both_models() {
         // the 2.0 engine started its coefficients without a ramp and cleared the flag; the
         // Vintage loop does not read it
         assert_eq!(d.retrig, vintage);
+    }
+}
+
+/// A pattern number above 31 (a song file's pattern byte, OB-29, task-341) reads its header
+/// past the 32 patterns as the step function does: pattern 32's is the first two bytes of the
+/// live block, from 33 on the zeros past it (task-339 A), a length of 0 and so the step's
+/// divide error.
+#[test]
+fn pattern_numbers_past_31_read_after_the_patterns() {
+    let mut d = device(&[]);
+    d.patterns[PATTERN_LEN * 31 + 1] = 9;
+    assert_eq!(d.header(31), [0, 9]);
+    let l = d.live;
+    assert_eq!(d.header(32), [l[0], l[1]]);
+    for p in [33, 128, 255] {
+        assert_eq!(d.header(p), [0, 0], "pattern {p}");
+        d.cur_pattern = p;
+        assert_eq!(d.step(0, 0, 120_000), Err(ZeroLength { pattern: p }));
     }
 }

@@ -466,3 +466,63 @@ fn leaving_the_preview_with_the_host_stopped_continues_the_pcf_from_the_previews
         "the song itself is at its bar start"
     );
 }
+
+/// task-263: note mode with the 808's drag-out and the PCF on the 808, the host rolling from
+/// beat 0 at 125 BPM, where block 1323 starts exactly on bar 2's tick (768, a PCF step): calls
+/// of 64 and 1024 frames give the same output. The note-mode clock takes the host's tick, which
+/// came out as 768.0 or as 767.9999999999999 by where the call in force started (the outputs
+/// differed from output frame 84672 on).
+#[test]
+fn buffer_sizes_give_the_same_note_clock_on_an_exact_tick() {
+    const BPM: f64 = 125.0;
+    let frames = 4 * 44_100;
+    let tr = |f: usize| HostTransport {
+        playing: true,
+        tempo: Some(BPM),
+        pos_beats: Some(f as f64 * BPM / 60.0 / 44_100.0),
+    };
+    let play = |buf: usize| {
+        let (p, mut core) = instance("808_accent_level127", PCF_808, Mode::Note);
+        // the drag-out's notes where the host's item plays them at 125 BPM
+        let ev: Vec<(usize, Message)> = clip_notes(&p, &[2], 2)
+            .into_iter()
+            .map(|(t, m)| {
+                let f = t as f64 * 44_100.0 * 60.0 / (BPM * TICKS_PER_BEAT);
+                (f.ceil() as usize, m)
+            })
+            .collect();
+        let (mut l, mut r) = (vec![0f32; frames], vec![0f32; frames]);
+        let mut pos = 0;
+        while pos < frames {
+            let end = (pos + buf).min(frames);
+            let events: Vec<HostEvent> = ev
+                .iter()
+                .filter(|e| (pos..end).contains(&e.0))
+                .map(|e| HostEvent {
+                    frame: (e.0 - pos) as u32,
+                    message: e.1,
+                })
+                .collect();
+            core.process_with(
+                &mut l[pos..end],
+                &mut r[pos..end],
+                &p.values(),
+                &tr(pos),
+                &events,
+            );
+            pos = end;
+        }
+        assert!(
+            !core.audio().last_snapshot().playing,
+            "note mode keeps the song stopped"
+        );
+        l.into_iter()
+            .zip(r)
+            .flat_map(|(a, b)| [a, b])
+            .collect::<Vec<f32>>()
+    };
+    let want = play(64);
+    assert!(want.iter().any(|&x| x.abs() > 0.05), "the notes play");
+    let got = play(1024);
+    assert_eq!(diff(&want, &got), (None, 0, 0.0));
+}

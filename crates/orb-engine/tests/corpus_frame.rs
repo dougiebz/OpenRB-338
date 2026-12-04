@@ -39,7 +39,7 @@ fn frame_counts_match_the_corpus() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 145 + 8);
+    assert_eq!(checked, 157 + 8);
 }
 
 /// AC #3: the silence song renders exactly equal to its reference (the WAV's sha256, header

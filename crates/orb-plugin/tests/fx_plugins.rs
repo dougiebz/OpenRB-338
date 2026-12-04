@@ -1,5 +1,5 @@
-//! task-351 AC #1 (this fork's CLAP exports): the plugin library's CLAP factory holds the
-//! instrument and the four effect plugins, each with its identity and its parameters, and an
+//! This fork's CLAP exports of the task-351 effect plugins: the plugin library's CLAP factory holds
+//! the instrument and the four effect plugins, each with its identity and its parameters, and an
 //! effect plugin's state round-trips: values set through the host's parameter events are saved,
 //! loaded into a new instance, and saved again to the same bytes.
 //!
@@ -28,7 +28,15 @@ use clap_sys::id::clap_id;
 use clap_sys::plugin::clap_plugin;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
-use orb_plugin::fx::{EFFECTS, Effect};
+use orb_plugin::fx::Effect;
+
+/// The effect plugins in the order the library exports them, after the instrument.
+const EFFECTS: [Effect; 4] = [
+    Effect::Pcf,
+    Effect::Distortion,
+    Effect::Delay,
+    Effect::Compressor,
+];
 
 fn library() -> &'static PathBuf {
     static LIB: OnceLock<PathBuf> = OnceLock::new();

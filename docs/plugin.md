@@ -20,9 +20,10 @@ the pattern drag-out (section 12); packaging and the validators are task-204; ta
 per-device outputs (section 13). task-217 (the
 user's design of 2026-11-16, task-216) replaced the mode parameter `g1` with the pattern/note
 mode setting and made the panel's Play/Stop the pattern preview (section 4.2). task-218 renamed
-pattern mode Latch Pattern Mode and added Gate Pattern Mode (section 11).
-This fork adds the MIDI output of the notes the sequencers play (section 14, task-332; not
-upstream's).
+pattern mode Latch Pattern Mode and added Gate Pattern Mode (section 11). task-351 added
+ReBirth's four effects as effect plugins of their own in the same bundle (section 14).
+This fork adds the effects' CLAP and Audio Unit exports (section 14.5), the MIDI output of
+the notes the sequencers play (section 15, task-332) and Panic (section 16); none upstream's.
 
 ## 1. What runs
 
@@ -43,6 +44,8 @@ repository's GPL-3.0-only.
 | `src/resample.rs` | audio | the resampler for host rates other than 44.1 kHz |
 | `src/params.rs` | both | the parameter table (a constant) |
 | `src/editor.rs` | main | the editor: orb-ui's panel in the host's window (section 10) |
+| `src/fx.rs` | both | the effect plugins (section 14): their parameters, the engine's effects in 64-frame blocks (`FxCore`), the plugin types |
+| `src/fx_editor.rs` | main | the effect plugins' editors: their panel section (orb-ui's `fx_view.rs`) |
 | `src/plugin_log.rs` | main, the editor's | the diagnostic log (`ORB_PLUGIN_LOG`, section 10), whose activation lines name the library that runs (section 7.1), and the editor's wgpu adapter |
 
 The process side reuses orb-player's lock-free split (`crates/orb-player/src/lib.rs`): the
@@ -200,9 +203,14 @@ The engine runs only at 44.1 kHz, in blocks of 64 frames; the host's buffers can
   a note fell before the play position, where the host drops it (task-226 round 3: a 909
   bass drum at frame 0 after 7777 stopped frames came 33 frames early). The output is a
   function of the events' frames alone: buffer sizes 1, 63, 64, 512 and 4096 give the same
-  samples (`tests/timing.rs`); not when a block starts exactly on a step's tick while the
-  plugin follows the host's position (section 7.1, task-263). A call of no frames takes no changes; they are seen at the next
-  call.
+  samples (`tests/timing.rs`), also while the plugin follows the host's position, where a
+  block can start exactly on a step's tick (125 BPM: bar 2 at block 1323): the position is
+  extrapolated from the first call of the host's run, not from the call in force (section 8.2,
+  task-263; `buffer_sizes_give_the_same_output_on_an_exact_tick`, calls of 64, 256, 512 and
+  1024 frames at 48 kHz). That holds for a host whose positions lie on a constant-tempo line
+  to within a thousandth of a host frame; a host with coarser or jittered positions starts a
+  new run at every call, and at an exact tick its output still depends on where it splits its
+  calls (section 8.2). A call of no frames takes no changes; they are seen at the next call.
 - **The mode** (task-217, task-218; a setting of the state, not a parameter, section 5) is
   read before each block and at each section note. In **Latch Pattern Mode** (task-217's
   pattern mode, renamed) the song plays (song msg 35 `{1,1}`) only while the host plays, its
@@ -294,6 +302,9 @@ for editing patterns:
   selected is replaced at the next bar line, or at once by the clean start when the host
   plays in pattern mode); then the mode rules again.
 - Pattern step edits (pattern data, section 5) are the same in and out of the preview.
+- **Output Routing is ignored** (task-358, the user's decision of 2026-12-02): the preview is
+  heard on the Mix whatever the host does with the aux outputs (section 13.1). Details there,
+  "The preview".
 - File > Open and File > New during the preview load the song, set its values as parameters
   (through the host, as always) and make them the preview set, which the preview plays at
   once; outside the preview a load forgets the set (the next entry starts from the new song's
@@ -427,7 +438,13 @@ plays a note at frame 0 of the first playing block (task-226) through the VST3 C
 (section 8), `note_mode.rs` (task-200) note mode (section 9), `held_notes.rs` (task-258) the
 303's held notes with lost and stray note-offs, CC 123/120 and the host's stop (section 9.1),
 `editor.rs` (task-201) the editor headless (section 10), `preview.rs` (task-217) the preview
-and its set through the process path (section 4.2).
+and its set through the process path (section 4.2). The effect plugins (task-351, section 14):
+`fx.rs` (each against the engine's effect, the linked compressor against the master
+compressor, the host sync, other rates and call sizes, the parameter list `fx_param_ids.txt`),
+`fx_editor.rs` (the editors' sizes, the resize grip, the size in the state, Options > Stereo
+Link), `exports.rs` (the five classes of the bundle and an effect's render through the VST3 C
+API), `no_alloc.rs` (the effects' `process`), and the opt-in REAPER tests of the rebuilt chain
+and of the effects at 44.1 and 48 kHz in `reaper.rs` (section 14.3).
 
 **Instances are created one at a time (task-302).** On Windows, nice-plug 0.4.2's VST3
 `createInstance` makes the instance's event loop (`src/wrapper/vst3/inner.rs:388`), which
@@ -520,7 +537,8 @@ drives it. Pinned to **REAPER 7.86** (7.86.0_f6d0464u, macOS arm64); the RPP for
     `plugin_log::activated`, `parse_loaded_from`; task-244's `ORB_PLUGIN_LOAD_LOG` was folded
     into it by task-260). The test fails unless every activation line names `target/bundled/OpenRB-338.<format>/
     Contents/MacOS/OpenRB-338` at the project's rate, REAPER kept the two paths, and each
-    scratch cache lists one OpenRB-338.
+    scratch cache lists one OpenRB-338 file: since task-351 its five classes, as a shell line
+    and a line per class (section 14.1), the instrument's with its class id.
   - **Hidden, no focus change** (task-277, macOS only; the test is macOS-only anyway, and
     nothing here is done for Windows, where the test skips). The test starts REAPER through
     `open -n -g -j -W -a REAPER.app --env ORB_PLUGIN_LOG=<log> --args <the arguments above>`:
@@ -646,17 +664,19 @@ drives it. Pinned to **REAPER 7.86** (7.86.0_f6d0464u, macOS arm64); the RPP for
     held key (the item's all-notes-off it ignored); the in-process host sends no such note-off.
     The in-process events carry the all-notes-off REAPER writes at each item's
     end (`E ... b0 7b 00`, on channel 1), a no-op in every case since nothing is held there.
-- **120 BPM, not 125** (found by this test): at 125 BPM a block starts exactly on bar 2's tick
-  768 (the host's tick at block `m` is `m * tempo * 512 / 110250`; block 1323), and the
-  plugin's position there, extrapolated from the start of the host's call, comes out as 768.0
-  or 767.9999999999999 by the call's start. The output then depends on the host's buffer size
-  from that bar line on: in-process, Latch Pattern Mode at 48 kHz differs between calls of 256
-  and 512 frames from output frame 92161 (up to 0.16), and the note-mode clock's PCF at
-  44.1 kHz (the 808 case) between calls of 64 and 1024 frames from frame 84608 (up to 0.12);
-  REAPER's VST3 and CLAP renders at 48 kHz matched different call sizes. Section 4's claim that
-  the output does not depend on the buffer sizes holds only away from such exact ticks
-  (task-263). At 120 BPM the first block that starts on a whole tick that is a multiple of 24
-  is 11025 (16 s), after every render's end.
+- **120 BPM** (chosen when this test found task-263's issue, kept since): at 125 BPM a block
+  starts exactly on bar 2's tick 768 (the host's tick at block `m` is
+  `m * tempo * 512 / 110250`; block 1323), and the plugin's position there, then extrapolated
+  from the start of the host's call in force, came out as 768.0 or 767.9999999999999 by the
+  call's start. The output depended on the host's buffer size from that bar line on:
+  in-process, Latch Pattern Mode at 48 kHz differed between calls of 256 and 512 frames from
+  output frame 92161 (up to 0.16), and the note-mode clock's PCF at 44.1 kHz (the 808 case)
+  between calls of 64 and 1024 frames from output frame 84672 (up to 0.12); REAPER's VST3 and CLAP
+  renders at 48 kHz matched different call sizes. Since task-263 the position is extrapolated
+  from the first call of the host's run (section 8.2), and such a tick no longer depends on
+  the calls (`timing.rs`, `note_clock.rs` and `fx.rs` check 125 BPM in-process). At 120 BPM no
+  block starts on a whole tick that is a multiple of 24 before block 11025 (16 s), after every
+  render's end.
 
 ### 7.2 CLAP was dropped: removing the old bundle (task-278)
 
@@ -723,6 +743,24 @@ quarter notes). Engine block `m` belongs to host timeline frame `h = 64m * rate 
 the last record that starts at or before `h`, extrapolated at its tempo while the host plays
 (`src/core.rs`, `Engine::sync`):
 
+- **The anchor** (task-263, `HostClock`): the position is extrapolated not from that record
+  but from the first record of its run, `p + (h - start) * bpm / 60 / rate` with the anchor's
+  `start` and `p`. A record continues the run when its tempo is the anchor's and its position
+  lies within a thousandth of a host frame of the anchor's extrapolated to its start; any
+  other record (the start, a seek, a loop jump, a tempo change) is a new anchor, and a stop or
+  a missing position ends the run. Each record's position is the host's own rounded f64, so
+  from the record in force a block that starts exactly on a tick (125 BPM: tick 768 at block
+  1323) came out as 768.0 or 767.9999999999999 by where the host had split its calls, and the
+  step there sounded in one block or the next. From the anchor the block's position is the
+  host's timeline's alone, for a host whose positions agree with its tempo to within a
+  thousandth of a frame. A host with coarser or jittered positions (for example, positions
+  kept in f32) starts a new run at every call, so the block's position is again extrapolated
+  from the call in force, and at an exact tick the output still depends on the host's call
+  sizes, as before task-263. The value is the same f64 expression as before, from another
+  record: measured over 133 in-process renders (44.1, 48 and 96 kHz; 97.3 to 140 BPM; the
+  three modes; calls of 1 to 1024 frames; the instrument and the PCF effect) only the 125 BPM
+  ones that had depended on the call size changed, the rest are bit for bit as before.
+
 - **Tempo**: the host's, rounded to BPM*1000 (song msg 35 `{4, v}`, the TopHat path's store),
   even while the host is stopped (hosts report it then); the song's own tempo when the host
   reports none (the newest song's tempo when it was first seen: a loaded song brings its own).
@@ -744,8 +782,8 @@ the last record that starts at or before `h`, extrapolated at its tempo while th
   held (section 11: free-running from step 1). A host that plays but reports no position plays
   the song free-running from where it is (the clock alone).
 - An offline bounce reads nothing but the calls' frames and transports: two renders of the same
-  timeline are identical, and with a host whose positions do not depend on where its buffers
-  start, so are different buffer sizes (`sync.rs`).
+  timeline are identical, and so are different buffer sizes (`sync.rs`; at an exact tick
+  `timing.rs`, task-263).
 
 **Notes.** A note-on (velocity above 0) 0..31 on MIDI channel 1..4 (303-1 = 1, 303-2 = 2,
 808 = 3, 909 = 4; a keyboard or DAW track on its default channel 1 reaches 303-1) in Latch
@@ -2020,7 +2058,8 @@ state's keys and the window all follow it. Each entry has a stable `id` (the sta
 a `name` (the window's box) and a `bus` (the bus name).
 
 **The window.** Three columns of checkboxes, each labeled with its output's name: "To
-Mix-L/R" (303-1, 303-2, 808, 909), "To 808" (BD .. CY) and "To 909" (BD .. RC). A box's
+Mix-L/R" (303-1, 303-2, 808, 909, each with its Delay box under it, task-364, below), "To 808"
+(BD .. CY) and "To 909" (BD .. RC). A box's
 tooltip is its output's VST3 bus index, "#N" (Mix is bus 0: 303-1 is #1, 808 BD #5, 909 RC
 #26). The user's review of 2026-11-25 took the numbers off the labels: REAPER numbers the
 plugin's channels flat from 1 (Mix 1/2, bus n 2n+1/2n+2), so they did not match what REAPER
@@ -2054,11 +2093,117 @@ in `docs/rewire.md` section 4):
   to task-256's (the corpus, `tests/outputs.rs`). The corpus renders (`Engine::render`) never
   compute the drum outputs: the export's render is unchanged.
 
+**The Delay boxes (task-364, the user's design of 2026-12-03).** Not in ReWire: there a routed
+device's echoes stay in Mix-L/R (its send at 0x1001364A runs, the delay's return at 0x10013844
+goes to the master buses only, `docs/rewire.md` section 4), so in a DAW the device was split
+over two tracks. Under each device of "To Mix-L/R" is a "Delay" box, indented as a sub-item,
+whose tooltip says where the echoes go now: "Echoes routed to Mix-L/R" checked, "Echoes routed
+to 303-1" (the device's name) unchecked (`routing_window::delay_tooltip`). The window's header
+is the user's wording of the review of 2026-12-03 (`routing_window::HEADER`), wrapped to the
+three columns' width: "Each checkbox is one of the plugin's outputs." / "Unchecked, an output
+leaves the Mix or the instrument's channel." / "Delay checkbox changes where delay's echoes are
+routed: the Mix or the instrument's channel."
+- **Checked** (the default): the channel's send goes to the shared send bus, as before. With
+  the device unchecked this is task-300's behavior, unchanged.
+- **Unchecked**: the channel's send (`send += bus * sendGain`, the same expression and order:
+  the loop 0x1001364A..0x1001369D, entered at 0x10013650, `docs/rewire.md` section 4) goes
+  into the channel's own send block (`Frame::echo_send`) instead of the shared bus, and the
+  channel's own echo line runs it: after the shared delay's block (0x10013844),
+  `SendEffect::echoes` (`delay.rs`) runs the loop of 0x1000FA34 with that block's values of the
+  shared delay (the length, the feedback `f32(fb * (1/127))`, the smoothed pan gains `gl`, `gr`
+  unrounded, the read and write positions): per sample `x = line[rd]`, left
+  `f32(x * gl)`, right `f32(x * gr)`, `line[w] = f32(x * fb + send)`. So the echo has the delay's
+  time, feedback and pan, and the channel's send level (`send x level`) as in the Mix. The echo
+  is not in the master, so the master compressor and the master gain do not apply to it, as
+  they do not to the device's dry tap. Mix-L/R then has nothing of the channel.
+- **The device's bus**: its L side is `f32(tap + echoL)`, its R side `f32(tap + echoR)`
+  (`routing::device_side`; the tap itself while the echo is exactly 0, so a -0.0 tap stays
+  -0.0), at 44.1 kHz, and each side resampled on its own at other rates. The echoes travel as
+  8 more taps (`frame::TAP_ECHO` = 26, left and right of channel c at `26 + 2c` and `27 + 2c`,
+  `TAP_WIDTH` 34); the 26 aux buses are unchanged.
+- **The lines** (`process::EchoLines`): four lines of 131072 f32 cells (atomics, as the shared
+  line), 2 MiB, made by `ProcessState::with_echo_lines` when the plugin's player is made at the
+  activation (`instance.rs`, `Player::with_process`), on the main thread, and shared by every
+  song of the player: nothing is allocated on a toggle. An engine without them (the CLI, the
+  corpus and export renders, the standalone, the web page) ignores the Delay boxes. A line and
+  its send carry no 1e-6 guard (the shared line's denormal guard), so the echoes of the lines
+  and of the shared line sum to the shared line's echoes within f32 rounding.
+- **When a line runs**: from the block its Delay box is unchecked (cleared to 0 then) until the
+  delay is disabled (its block refills the shared line, 0x1000FAD1) or slot 6 refills the shared
+  line (a song switch, msg 33, `ProcessState::refill_delay_line`). Checking the box again sends
+  the channel's new echoes to the shared line, and the line runs on with an empty send, so the
+  echoes already in it ring out on the device's output, as the echoes already in the shared line
+  ring out in the Mix when the box is unchecked (the in-flight echoes stay where they were sent;
+  the user's decision of 2026-12-03, task-365, option A).
+- **The coupling** (`routing_window::toggle`): checking a device checks its Delay, unchecking a
+  Delay unchecks its device, unchecking a device leaves its Delay, and a Delay may be checked
+  with its device unchecked. The reachable states are (on, on), (off, on) and (off, off); a
+  state that has a device on and its Delay off (only by hand) restores with the Delay on
+  (`routing::from_saved`). The engine takes any combination.
+- **The preview** ignores the Delay boxes with the rest of the routing (`OutputRouting::default()`
+  and zero taps); a line already running runs on unheard.
+- **With every Delay box checked** nothing changes: the shared send bus gets the same terms in
+  the same order, no line runs, the echo taps are 0 and the device buses are the taps exactly.
+  The corpus, export_equal and the outputs tests are unchanged.
+- Tests: `crates/orb-engine/src/frame/tests.rs` (`every_delay_box_checked_is_the_shared_delay`,
+  `an_unchecked_delay_box_moves_the_echoes_to_the_channels_output`: the master equals the
+  channel not sending, bit for bit, and the master plus the echoes times the master gain is
+  the shared delay's within 4 f32 epsilons; `the_echo_lines_run_without_taps_too`,
+  `echoes_in_flight_ring_out_where_they_were_sent`), `crates/orb-plugin/tests/outputs.rs`
+  (`a_device_with_its_delay_unchecked_has_its_echoes_on_its_own_output`: `delay_303` and
+  `delay_pan0`, the Mix silent, the echoes on the bus, within 2.5 LSB of the shared Mix at 44.1
+  and 48 kHz; `the_preview_ignores_the_delay_boxes`), `src/routing.rs`, `tests/state.rs`,
+  `tests/editor.rs`, `src/resample.rs`, `tests/no_alloc.rs`.
+
+**The preview** (section 4.2; task-358, the user's decision of 2026-12-02) ignores the routing:
+with the routing set up for the aux outputs, the preview would otherwise be partly or wholly
+silent on the Mix, depending on the host (REAPER processes receives while stopped; an Ableton
+track fed from an aux output passes sound only with Monitor: In; a muted, missing or unwired
+aux track loses its device).
+- **During the preview** every block renders with every box checked (`OutputRouting::default()`,
+  given to the player instead of `Shared`'s bits by `Engine::route` in `src/core.rs`): every
+  device in Mix-L/R, every drum instrument in its machine's bus. The routing itself (the
+  document, `Shared`'s bits, the window, the state) is not changed.
+- **The aux outputs are silent** during the preview, all 26 of them: the blocks the preview
+  renders hand out zero taps (`next_block`), so the buses are exactly 0 at 44.1 kHz and through
+  the resampler, with the Mix's latency (the bus turns silent and back with the same block as
+  the Mix). Otherwise a setup that wires the aux outputs to tracks would hear each routed
+  device twice, dry in the Mix and through its track.
+- **Entering**: a channel out of Mix-L/R has frozen gains (Q-6, possibly from long ago, at an
+  old level or pan, or the 1e-6 of a song loaded while it was out). Before the preview's first
+  block, each channel the current song's last block rendered out of the Mix gets its L and R
+  gains snapped to their targets (`Frame::snap_gains`: f32 copies of `+0xA8`/`+0xA4` into
+  `+0xB0`/`+0xAC`, no arithmetic), the targets of the last mixer update (every 16 blocks, run
+  for every channel whatever the routing). So the channel enters at its current level and pan,
+  as a channel that stayed in the Mix holds them once its smoothing settled, and not gliding
+  from the stale gains; the next block's smoothing starts from there. It is deterministic: the
+  same block, the same values. A level or pan change of the preview set (applied before the
+  block, its target taken at the next mixer update) then glides as for any channel in the Mix.
+  The channels that were in the Mix keep their gains (a glide in progress goes on). A drum
+  instrument returns to its bus at once (its voices add into the bus from the first block).
+- **Leaving**: the routing applies again from the first block after the preview, as when a box
+  is unchecked: a channel out of the Mix freezes its gains where the preview left them (when
+  its box is checked later, it glides from those, Q-6), and a drum instrument leaves its bus at
+  once. The buses carry their taps again from that block.
+- **Outside the preview** nothing changes: the routing, the taps and the Mix are as before, and
+  the corpus and export renders never run the plugin's routing.
+- Tests: `tests/outputs.rs` (`the_preview_plays_everything_in_the_mix_and_silences_the_buses`:
+  the 303-1 and the 808 out of the Mix and three drum instruments out of their bus; the
+  preview's Mix is bit-identical to the default routing's and every bus is 0, at 44.1 and
+  48 kHz, and after the preview the buses and the routed Mix are back;
+  `a_device_out_of_the_mix_enters_the_preview_at_its_level`: the 303-1 out of the Mix while
+  its level goes from 100 to 40, then the preview: its gains are the targets at the entry and
+  the preview's Mix is within one LSB of a run that kept it in the Mix; after the preview it
+  is out again with its gains frozen). `src/frame/tests.rs` (`snapped_gains_are_the_targets`).
+
 **The state.** The boxes are saved in the `orb` object as `routing`, an object of the box's key
 to a bool: "mix.303-1", "mix.303-2", "mix.808", "mix.909", then each drum output's id
-("808.bd" .. "808.cy", "909.bd" .. "909.rc"; `routing::ROUTING_IDS`). The keys never change once
-released (the names may). A key that is absent is checked, an unknown key is ignored, so a state
-of the released build (v2026.1118.0919, no `routing`) restores with every box checked. They are
+("808.bd" .. "808.cy", "909.bd" .. "909.rc"), then the Delay boxes, "delay.303-1",
+"delay.303-2", "delay.808", "delay.909" (task-364; `routing::ROUTING_IDS`, bit k of
+`OutputRouting::to_bits`, 30 bits). The keys never change once released (the names may). A key
+that is absent is checked, an unknown key is ignored, so a state of the released build
+(v2026.1118.0919, no `routing`) restores with every box checked, and one of task-300 with
+every Delay box checked. They are
 not parameters: the parameter ids and `tests/param_ids.txt` are unchanged.
 
 **nice-plug 0.4.2 with 26 aux buses.** The caveats of section 13 apply to all 26 buses: process
@@ -2077,7 +2222,402 @@ keys and the saved routing. `tests/state.rs`: the round trip and a state without
 `tests/exports.rs`: the 27 VST3 buses and their names. `tests/no_alloc.rs`: routing changes
 and every bus pattern while playing.
 
-## 14. MIDI output (this fork's addition, task-332)
+## 14. The effect plugins (task-351)
+
+The user's design of 2026-12-01: ReBirth's four effects as VST3 effect plugins of their own,
+so that a DAW chain can put other effects between them (the instrument's 303-1 output, its
+inserts off in the instrument, then a DAW EQ, then OpenRB-338 PCF, then OpenRB-338 Delay).
+One effect per plugin, the DAW's chain orders them: a VST effect with several independent ins
+and outs is rare and poorly supported by DAWs (Ableton gives an effect its main input and a
+sidechain only).
+
+### 14.1 What they are
+
+Four classes in the instrument's bundle `OpenRB-338.vst3` (`nice_export_vst3!` in `src/lib.rs`
+takes the instrument first, then the effects): one build, one install. Each has a stereo input
+and a stereo output, no MIDI, sample-accurate automation, its own class id and its own
+parameter ids (they follow the plugin-state rule once released: released states and parameter
+ids keep loading). The instrument's class id, parameter ids and state are unchanged.
+
+| Plugin | Class id | Subcategories | Parameters (id: name, range, default) |
+|---|---|---|---|
+| OpenRB-338 PCF | `238D10FE-0A19-4FC5-9BDE-6FECB058E8A4` | Fx, Filter | `pcf.on` On 0..1 1; `pcf.frequency` 0..127 70; `pcf.resonance` 0..127 64; `pcf.amount` 0..127 40; `pcf.wave` 0..54 24; `pcf.decay` 0..127 90; `pcf.lowpass` Low-Pass 0..1 1 |
+| OpenRB-338 Distortion | `B74DC5A5-C4F0-4F26-8EC1-1FDB752D3AD6` | Fx, Distortion | `dist.on` 0..1 1; `dist.amount` 0..127 70; `dist.shape` 0..127 0 |
+| OpenRB-338 Delay | `B5B482F7-A4B1-4F4E-9561-79A3C095B9BB` | Fx, Delay | `delay.on` 0..1 1; `delay.steps` 1..32 3; `delay.sixteenths` 0..1 1 (0: triplets); `delay.feedback` 0..127 80; `delay.pan` 0..127 64 |
+| OpenRB-338 Compressor | `5FE1B047-8B78-4226-9551-C07EC4712353` | Fx, Dynamics | `comp.on` 0..1 1; `comp.ratio` 0..127 70; `comp.threshold` 0..127 64; `comp.link` Stereo Link 0..1 0 |
+
+The host names are "PCF Frequency", "Delay Feedback" and so on (`tests/fx_param_ids.txt` pins
+the list; `tests/fx.rs` checks it). The specs and defaults are the instrument's parameters of
+the same control (`params::effect`: `d7c1` for the PCF's frequency, ...), except `comp.link`,
+below. The Delay has no input level of its own (a `delay.send` of the first builds is gone, the
+user's decision of 2026-12-02; the plugins had not shipped): the host's send to it is the
+channel's DELAY knob (below). The continuous ones are `FloatParam`s rounded to the engine's
+byte, the instrument's way (section 3). REAPER 7.86 lists the classes in its cache as a shell
+line `OpenRB_338.vst3=...,0,<SHELL>` and a line per class `OpenRB_338.vst3<ID=...` with the ids
+1181073566 (PCF), 1675620853 (Distortion), 1515124828 (Delay), 1564896438 (Compressor) and
+1476801187 (the instrument, as before).
+
+**The DSP** is orb-engine's effect objects (`Pcf`, `Distortion`, `Compressor`, `Delay`), run by
+`src/fx.rs` (`FxCore`) in 64-frame blocks at 44.1 kHz with a `BlockContext` per block (the
+tables, the meter index stepping by 23, the tempo, the tick), the effects' update (slot 16)
+every 16 blocks, as the mixer block runs them; no second copy of the DSP. At another host rate
+the input is converted to 44.1 kHz and the output back (`resample::Converter`, the instrument's
+windowed sinc).
+
+**Stereo.** The PCF, the Distortion and the Compressor run two objects, one per side: on a mono
+input (L = R, as the instrument's device outputs carry) each side is ReBirth's mono insert
+(slot 15) sample for sample (`tests/fx.rs`, `a_mono_input_is_the_instruments_insert`).
+
+**The Delay is a send effect** (the user's decision of 2026-12-02), as ReBirth's one delay on
+its send bus: it outputs only the echoes, no dry signal, and goes on a DAW bus that the tracks
+send to. Its input is mixed to mono, `(L + R) / 2` (a mono input `x` gives `x`), and goes into
+the send bus at the reference gain `g = f32(T[127] * T[127] + 1e-6)` (`fx::send_gain`,
+`fx::SEND_GAIN`, 1.000001 in f32; `T[127]` is 1): the gain the mixer update gives the send of a
+channel at level 127 whose DELAY knob is at 127, `T[level] * T[send] + 1e-6` (0x10012CCD). The
+bus is ReBirth's, `f32(mono * g + s)` on the 1e-6 guard the delay leaves in each sample
+(0x10013650, the guard against denormals kept); the engine's delay block (slot 14, 0x1000F940)
+then adds the echoes, panned by the delay's pan, into silence. A DAW send's level, linear, is
+then the channel's `T[send]` relative to that reference, with the channel's `T[level]` on the
+track's fader before a post-fader send (14.2). A delay line with feedback is linear in its
+input, so one Delay fed the sum of the sends is ReBirth's one delay (up to f32 rounding of the
+sum's order). `tests/fx.rs` `the_delay_returns_the_echoes_of_the_mono_mix`: an engine delay
+object fed that send bus, adding into silence, is the plugin's output sample for sample, and an
+impulse gives no dry sample.
+
+**Stereo Link** (task-356, the user's decision of 2026-12-02). The Compressor's `comp.link`
+("Compressor Stereo Link", a host parameter, automatable and saved, off by default), set by the
+editor's Options > Stereo Link. Off, each side has its own compressor, as a channel insert. On,
+the left side's engine object compresses both sides with `Compressor::process_stereo`, ReBirth's
+master compressor (0x10013883): one detector over both sides, `((L1 + L3) + R1) + R3` of each
+block, and one gain for both; the right side's object waits, updated, for the link to go off.
+It is for the master bus. `tests/fx.rs` `the_linked_compressor_is_the_master_compressor`: on, the
+plugin equals one engine `Compressor` run by `process_stereo` on a stereo input whose sides
+differ, sample for sample on both sides, and differs from the per-side mode; off, a mono input
+is still the channel insert (`a_mono_input_is_the_instruments_insert`).
+
+**Timing.** At 44.1 kHz host frame `j` plays input frame `j - 64` (latency 64): a block runs when
+its last input frame has come. At another rate the latency is the converters' delays plus the
+block, rounded up (`FxCore::latency`; 140 frames at 48 kHz). A block uses the parameters of its
+first frame. Engine frame `e`'s host frame is `e * rate / 44100 - W`, `W` the input converter's
+delay (`FxCore::host_frame`).
+
+**The 48 kHz clock bug (fixed; the user's check of 2026-12-02).** In the first build (1fd6332)
+`host_frame` read the converters from `FxCore::conv`, which `FxCore::process` takes out while it
+runs the blocks, so at any rate other than 44.1 kHz it found none and took the engine frame for
+the host frame: the block's host position, and so the PCF's tick, advanced at 44100/rate of the
+host's (8.1% slow at 48 kHz, 0.512 ticks a block against 0.557; about 80 ms behind the beat
+after 1 s), and the PCF's rhythm drifted off the host's beat. The delay takes the tempo alone
+and was right; the distortion and the compressor do not use the position. The fix keeps the
+converter's delay in a field of its own (`FxCore::in_half`). `tests/fx.rs`
+`another_rate_runs_the_effect_as_44_1_khz` (each effect at 48 kHz, calls of 1, 333, 512 and 4096
+frames equal to calls of 64, changing the input as at 44.1 kHz with the same 50 ms loudness,
+correlation above 0.95) caught it: the PCF with its knobs moved was at 0.26 before the fix and
+0.997 after.
+
+**Host sync.** The PCF's step follows the song position's tick (0x10016756) and the delay's
+length the tempo (0x1000F7E2), as the instrument's (section 8): block `m`'s tick is the host's
+tick (192 a quarter note) at its first frame plus the clock's advance `tempo * TEMPO_STEP`,
+truncated, while the host plays and reports a position; otherwise the clock runs on at the
+tempo from where it was. The host's tick is extrapolated from the first call of the host's run
+as the instrument's (section 8.2, task-263): at 125 BPM block 1322's tick plus the advance is
+exactly 768, a PCF step, and from the call in force calls of 1024 frames at 44.1 kHz stepped
+it a block apart from calls of 64 (`buffer_sizes_give_the_same_pcf_steps_on_an_exact_tick`).
+The tempo is the host's, 120 BPM when it reports none (`the_pcf_and_the_delay_follow_the_host`:
+at 140 BPM the delay's 3 sixteenths are 14175 frames).
+
+**Settle.** At the activation `SETTLE` = 9088 silent blocks run at tick 0 (`orb render`'s
+default idle blocks before an export), so the gains' smoothing, the compressor's fade-in and
+the PCF's cutoff smoother and first-step envelope are at their fixed points when the host's
+audio comes. 256 blocks are too few for the PCF: its smoother and the step-0 envelope take
+about 1.7 s. The instrument's own PCF has run fewer blocks when its host starts (the inserts
+run from block 6 of the instrument's 256-block settle, `core::SETTLE_BLOCKS`), so in the first
+1.7 s after a start the PCF plugin and the instrument's PCF differ (14.4).
+
+**The editor** (`src/fx_editor.rs`, `orb-ui`'s `fx_view.rs`) shows the effect's section of the
+ReBirth panel (orb-ui-art's skin, the section's rows of the layout cut out) over the panel's
+backdrop, with a menu bar whose Help menu has "About OpenRB-338 PCF..." (the instrument's About
+window naming the plugin) and, for the Compressor, an Options menu with Stereo Link (a checkbox
+with a tooltip). The controls are the instrument's (`controller::control_input`); a change is a
+host gesture on the plugin's parameter. The section's meter or gain-reduction LEDs show the
+plugin's levels. `examples/fx_preview.rs` draws an editor headless to a PNG.
+
+**Resizing** (the user's request of 2026-12-02), as the instrument's (section 10): the host may
+resize the window to any size of at least the minimum (VST3 `canResize`, nice-plug's
+`ResizeHint` with a minimum, `checkSizeConstraint` through the instrument's window handle
+`OrbHandle` with the effect's minimum), and the section is letterboxed in it with 16 points of
+desk around it under the menu bar. The instrument's grip (three strokes on the section's
+bottom right corner) asks for the exact fit of the scale a drag gives (the larger of the drag's
+ratios across and down from where it began), through the instrument's way to the host
+(`HostRoute`), or resizes the window itself without one. The size is kept in the plugin's
+state (the field `editor_size`, `[w, h]`, as the instrument's), and the editor opens at it.
+
+| Plugin | Default (section at 3x) | Minimum |
+|---|---|---|
+| PCF (82 x 111) | 480 x 387 | 120 x 120 |
+| Distortion (82 x 65) | 480 x 280 | 120 x 120 |
+| Delay (82 x 93) | 480 x 333 | 120 x 120 |
+| Compressor (82 x 93) | 480 x 333 | 120 x 120 |
+
+The default is the section's exact fit at 3x, at least 480 x 280 points (`DEFAULT_MIN_W`,
+`DEFAULT_MIN_H`: the About window, 450 x 206 points of content in its frame and title bar,
+fits under the menu bar; the Distortion's 3x fit, 249 points high, opens at 280). The minimum
+is 120 x 120 points (`MIN_W`, `MIN_H`: the menu bar's items; the grip asks for half the
+section's size at least, `MIN_SCALE`); in a small window the desk around the section shrinks
+to 6% of the area's smaller side (`fx_view::margin`). In a window smaller than about 480 x 260
+the About window does not fit and is cut off. `tests/fx_editor.rs`: the sizes, the grip's
+request (down by half the section: the scale times 1.5; far inwards: the minimum), the section
+whole, centered and as large as fits in any window from the minimum up, the size in the state,
+and Options > Stereo Link.
+
+**Why the minimum is small (the user's check of 2026-12-02).** With the first resizable build's
+minimum of 480 x 280, REAPER's FX chain window, made smaller than that by the user, showed the
+editor cut off: the section off to the right and its right side missing. REAPER keeps its FX
+window's plugin area at the size the user drags to and sets the editor to the answer of
+`checkSizeConstraint` (raised to the minimum), so the larger view is cropped by the area, and
+its centered section with it; the same as task-234 found for REAPER and a larger answer
+(section 10). With the small minimum the answer is REAPER's own size and the section is scaled
+into it. Checked by eye in REAPER 7.86 on macOS (a scratch REAPER, `-newinst` with its own
+configuration, the editor opened at a saved size of 140 x 140, 232 x 200, 232 x 300 and 700 x
+800: the section whole, scaled and centered under the menu bar each time); a drag of REAPER's
+FX window by hand was not scripted (no accessibility permission for the checker). The
+instrument's minimum, 536 x 485 (task-297: every window the user cannot resize fits in it),
+crops the same way in an FX window smaller than that; whether to lower it is task-357.
+
+**Rendering while resizing and when opened again (the user's check and request of
+2026-12-02).** The first resizable build left the section half painted while its window was
+being resized (only the LEDs, the display, the buttons and the fader caps on the desk) and
+redrew slowly: each step of a resize asked for every part at a new pixel size, so each was
+rasterized again, and the big ones (the section's background) were blank placeholders until
+then; its rasterization ran at the start of the next frame, so even a settled size showed one
+frame of placeholders. The effect editors now use the instrument's mechanism (task-179):
+`orb_ui::app::ResizeTrack`, shared, notes the scale each frame; while it changes a part
+missing at the new size is drawn from its texture at the old size, scaled, and once the scale
+has not changed for 0.3 s (`RESIZE_SETTLE_S`) the new size is rasterized and replaces it; the
+parts the frame drew as placeholders are rasterized before the frame is shown, as the
+instrument's.
+
+**No blurred frame after a resize (the user's check of 8d509e2, 2026-12-02).** A recording of
+REAPER's FX window dragged larger showed the Delay's panel sharp during the drag (its old
+images, scaled), blurred for about a second after the release, then sharp. The frames of the
+blurred phase show blocks of about 7 screen pixels per panel pixel: the previews of a first
+open (`PREVIEW_DENSITY`, one pixel per panel pixel), which the settling took too: more than
+`PREVIEW_MIN_PARTS` (8) parts missed their new size at once (the Delay has 13), so they were
+rasterized as previews first and at their full size on a background thread after. Not the
+host's last size starting a new resize, not the cache, not the pixel density: the same in the
+instrument (427 parts; task-179 meant the previews for the end of a resize too) and the same
+for REAPER's window edge and the grip, which both reach the editor as a new window size. Now,
+after a resize settles (not for a screenshot), a part missing at its size is drawn from its
+texture at the old size, scaled, while the exact size is rasterized on a background thread
+into the process's cache (`flush_behind`); the frame after it is done uploads it. The panel
+goes from the old images to the exact ones, with no preview and no placeholder in between. The
+web page, without threads, keeps its own path (task-172).
+
+This lasts until the exact sizes are there, however long they take (task-359,
+`PartTextures::settle`): from a resize on, until a frame draws every part from a texture of its
+size. Before, it lasted 2 s of egui time after the settling (`BEHIND_S`), and on CI's Linux
+runner (run 46906170096) the instrument's 427 parts took longer: 138 frames after the stop
+(0.3 s settling + 2 s at 60 frames a second) the parts still waiting fell back to the previews.
+The bounds are not times: a part with no texture kept (none drawn for `PART_TEXTURE_FRAMES`
+frames) or whose size failed to rasterize takes the normal path. A part drawn at several sizes
+(the same SVG at a few rect roundings, a knob drawn many times) draws, of its kept sizes, the
+sharpest at the size it wants (`PartTextures::best_old`: the most pixels up to it), not the
+size of the SVG rasterized last, which jumped between the instances as their sizes came in and
+made some coarser for a frame (0.5% of the instrument's pixels, 1 run in 50 here).
+
+`tests/frame_time.rs` `a_host_resize_never_draws_coarser_after_it_stops` drives the sizes of a
+host's drag and a stop for the Delay and the instrument, a frame each, and requires that after
+the stop the images drawn never get coarser (each mesh's texture pixels, capped at the pixels
+it covers; 0.5% for a part's one-pixel rounding) and none is a placeholder, until the exact
+size replaces them; with the previews it fails 17 frames after the stop (0.3 s). The test
+simulates a slow machine on any machine by holding the background rasterization
+(`hold_background_rasters`) for 240 frames after the stop (4 s of egui time); it then waits for
+it by count (`background_rasters`), not by time. With `BEHIND_S` it fails at frame 138, as CI
+did. A background rasterization that panics is counted out and marks its sizes failed (drop
+guards), so the settling still ends (`tests/resize_panic.rs`, with `panic_background_rasters`).
+
+And the rasterized images outlive the window: `orb_ui::app`'s process-wide cache
+(`RasterCache`), shared by every editor and instance in the host process (the four effects and
+the instrument), keeps the bitmaps on the CPU, keyed by the image and its pixel size, only the
+sizes drawn (a new size of an image drops the sizes not drawn for 0.25 s, `RASTER_KEEP_S`: the
+old scale's once a resize settles; a part drawn at two sizes in a panel keeps both). A window
+opened again (an editor closed and reopened, the next effect of an FX chain, a second
+instance) uploads them instead of rasterizing, and draws them in its first frame too (a
+window's first frame otherwise draws no part, task-179). The previews of a first open
+(`PREVIEW_DENSITY`) are not kept.
+
+Measured headless (`tests/frame_time.rs`, ignored, each test alone since the two share the
+process's cache: `cargo test --release -p orb-plugin --test frame_time the_editors_frame_time
+-- --ignored --nocapture`, then `the_editors_open_time`; egui's pass, its tessellation and the rasterization at a
+pixel density of 2, without the GPU's share; M-series Mac), before (728412e) and after:
+
+| Frame | Instrument before | after | PCF before | after |
+|---|---|---|---|---|
+| steady, median / mean | 0.38 / 0.95 ms | 0.35 / 1.00 ms | 0.03 / 0.05 ms | 0.03 / 0.06 ms |
+| resize (growing a few points a frame), median / mean / max | 0.52 / 1.61 / 12.6 ms | 0.46 / 0.74 / 7.4 ms | 27.5 / 31.1 / 87.8 ms | 0.03 / 0.03 / 0.03 ms |
+| the frame after the resize settles, max | 67 ms | 70 ms | 29 ms | 0.27 ms |
+
+| Open to the first fully painted frame | before: first open / again | after: first open / again |
+|---|---|---|
+| Instrument (427 images) | 135 ms, 2 frames / 87 ms, 2 frames | 84 ms, 2 frames / 2.7 ms, 1 frame |
+| PCF (18) | 69 ms / 62 ms, 2 frames | 14 ms, 2 frames / 2.2 ms, 1 frame |
+| Distortion (8) | 712 ms / 636 ms, 2 frames | 213 ms, 2 frames / 1.9 ms, 1 frame |
+| Delay (13) | 117 ms / 123 ms, 2 frames | 181 ms, 2 frames / 2.0 ms, 1 frame |
+| Compressor (11) | 65 ms / 102 ms, 2 frames | 201 ms, 2 frames / 1.3 ms, 1 frame |
+
+A frame counts as fully painted when every textured mesh shows a real image and there are as
+many as in a settled window; the first open's first frame draws no part (task-179), and the
+second rasterizes them (with previews where more than 8 are missing, the full size after on a
+background thread). The cold numbers vary with what else rasterizes at the time (the
+background threads of the previous window; 2x density); a reopen does not rasterize. The
+process kept 111 images, 11.2 MB, after the instrument and the four effects were opened at
+their default sizes. Switching between two effects in REAPER's FX chain list closes one editor
+and opens the other, so it costs a reopen (about 2 ms and one frame for an effect seen before
+in the process); it was not timed in REAPER itself (no scripted clicks, as above). The
+instrument's look is unchanged: `editor_preview --screenshot` at 656 x 532 and 1100 x 532 is
+byte for byte the same before and after.
+
+### 14.2 Rebuilding ReBirth's chain
+
+To hear a song as ReBirth plays it with the effects in the DAW:
+
+1. The instrument: the song loaded, its inserts off (the compressor and PCF selectors off, every
+   channel's distortion switch off) and the delay off; Options > Output Routing with the four
+   devices unchecked under "To Mix-L/R" (section 13.1). Its four device outputs carry each
+   device dry.
+2. A track per device output with, in this order, OpenRB-338 Distortion, OpenRB-338 PCF and
+   OpenRB-338 Compressor where ReBirth routes them to the channel (0x100135AF..0x100135F1); the
+   channel's level and pan on the track's fader and pan.
+3. One OpenRB-338 Delay on a bus track to the master, ReBirth's one delay on its send bus
+   (0x10013844), and from each device track a post-fader send (after the fader and the pan) to
+   it whose linear volume is the channel's DELAY level `T[send]` (the Delay's own input gain is
+   the reference `T[127] * T[127]` = 1, 14.1): the echoes follow only the delay's pan.
+4. The Compressor on the DAW's master with Stereo Link on for ReBirth's master compressor
+   (0x10013883), then the master level on the master fader.
+
+ReBirth's level is `T[level]` and its pan the table `PAN[level][pan]` (section 13, the mixer's
+facts in docs/initial_investigation.md); the master `2 * T[master]`. In REAPER with `PANMODE 0`
+(REAPER 3.x balance) and `PANLAW 1` (0 dB) the volume is the louder side's gain and the pan
+takes the other side down by `1 - |pan|`, which gives ReBirth's two gains exactly (measured in
+REAPER 7.86: `PANMODE 3`, the default "stereo balance / mono pan", boosts the near side, by
+1.23 at a pan of 0.5; `PANMODE 5` the same; `PANMODE 6`, dual pan, ignores the pan of a
+two-channel track).
+
+**The REAPER project generator.** `tools/reaper_chain.py SONG.rbs ... [-o DIR] [--stems]` writes
+`DIR/NAME.RPP` (default `target/reaper_chain/`) through `examples/reaper_chain.rs`, whose code
+is `tests/reaper/chain.rs`, shared with the test. The project: the instrument as in step 1
+(Latch Pattern Mode, so the host's play plays the song's patterns; its 10 channels, no master
+send); per device a track (an `AUXRECV` of the instrument's output) with the three inserts,
+the level and the pan, to the master; a bus track "Delay" with the Delay, to the master, that
+receives a post-fader send (`AUXRECV <track> 0 <volume>`, mode 0) from each device track, its
+volume `T[send]` or, where the channel's DELAY level changes, 1 under a send-volume envelope
+(`AUXVOLENV`) of square points at the mixer updates; the master with the Compressor, Stereo
+Link on, and the master gain. The values are read block by block from the engine playing the
+song as the instrument does (256 settle blocks, then the loop from its start): the effects'
+live parameters become square automation points at the first frame of the block whose clock step
+changed them; each channel's gains, read at each block's start, become linear volume and pan
+points, so REAPER ramps them across each block as ReBirth's smoothing does (0x100136B7, `old *
+0.93 + target * 0.07` per block, the ramp across the block); the master gain (constant over a
+block, 0x100138AE) becomes square points. REAPER facts it relies on (measured in 7.86): a volume
+envelope multiplies the fader's volume and a pan envelope adds to the fader's pan, so under an
+envelope the fader is left at 1 and the center; a pan envelope's points hold the pan negated
+(1 is left); a send's volume envelope holds linear amplitude and multiplies the send's volume
+(a 0.5 source through a send of 0.5 under an envelope point of 0.5 gives 0.125; of 1 under 0.5,
+0.25), so under an envelope the send's volume is left at 1. A song for it is an RBS 4.x song in song mode whose devices play one pattern each
+(the instrument plays the pattern selected in Latch Pattern Mode).
+
+### 14.3 The test songs and the REAPER test
+
+`tests/songs/fx_chain/` (made by its `gen.py` from the diagnostic songs' generator, built with
+`tools/rbs.py`; its README lists them): `fx_inserts` (the distortion, the PCF and the compressor
+on three channels with song-track changes of their parameters, the levels and the pans),
+`fx_delay` (sends from three channels, the delay's own pan, its steps, mode and feedback
+changing) and `fx_master_comp` (the master compressor, moved to a channel at bar 4), 4 bars at
+120 BPM each.
+
+`tests/reaper.rs` `reaper_rebuilds_the_mixer_and_effects` (opt-in, `ORB_REAPER`, as section
+7.1): it generates each song's project, renders it with REAPER and compares the master with
+`orb render --idle-blocks 256` of the song (the instrument's settle; at orb render's default
+9088 the 303s start at another phase), per bar: the peak and the RMS of the difference, each
+bar within RMS 0.01 and peak 0.3. Measured (REAPER 7.86, macOS arm64, 2026-12-02, the
+master's Compressor linked, one Delay on a send bus):
+
+| Song | Bar 1 peak / RMS | Bar 2 | Bar 3 | Bar 4 |
+|---|---|---|---|---|
+| fx_inserts | 0.1252 / 0.0061 | 0.0398 / 0.0016 | 0.2536 / 0.0040 | 0.00008 / 0.00002 |
+| fx_delay | 0.00536 / 0.00039 | 0.00576 / 0.00048 | 0.00508 / 0.00044 | 0.00587 / 0.00051 |
+| fx_master_comp | 0.00003 / 0.00002 | 0.00003 / 0.00002 | 0.0484 / 0.0017 | 0.0005 / 0.00002 |
+
+With a Delay per device (each the Delay with a send parameter of the first builds, the dry
+passing) fx_delay was at 0.0054 / 0.0004, 0.0058 / 0.0005, 0.0051 / 0.0004 and 0.0059 /
+0.0005: the one shared delay holds it, slightly lower in each bar. Before the link (the master's
+Compressor per side) fx_master_comp was at 0.1193 / 0.0073,
+0.1102 / 0.0071, 0.0822 / 0.0036 and 0.0118 / 0.0005; its bar 3 now holds only the threshold
+change there (the update phase, 14.4). A wrong chain is far outside: with REAPER's default pan
+law the same songs were at RMS 0.04 to 0.15. REAPER renders run at the same time (the tests in
+parallel, three REAPERs) gave slightly different numbers in some bars (fx_delay's bar 1 peak
+0.0119, fx_master_comp's bar 3 0.0554 / 0.0020, once); a render alone is the same every run.
+
+`reaper_runs_the_effects_at_each_rate` (opt-in too): at 44.1 and 48 kHz each plugin (the PCF at
+its defaults and with its knobs moved, the Distortion, the Delay, the Compressor per side and
+linked) on a track that plays a saw: REAPER's render (latency compensated: its frame `j` is the
+plugin's `j + latency`) equals the process side driven in-process with REAPER's 512-frame calls
+and its rolling transport, bit for bit, and changes the saw (the difference from the dry track
+0.10 to 1.61 of it; the Delay, echoes only, the most); the loudness over 50 ms windows at 48 kHz follows 44.1 kHz's (correlation
+0.997 to 1.000). With the stems rendered (`--stems`) each device's track equals the engine's tap times its
+gains to 1e-6, where no known difference below applies: the volume and pan automation, the
+effects' automation and the routing are exact.
+
+### 14.4 Known differences
+
+What the plugins in a DAW cannot reproduce, and where the measurements above show it:
+- **The master compressor** is the Compressor with Stereo Link on (14.1); with it off on the
+  master, a mix whose sides differ is compressed differently (fx_master_comp, RMS 0.007).
+- **The effects' 16-block update** (the coefficients from the parameters, slot 16) runs at the
+  plugin's own phase, not at the mixer counter's; a changed setting takes effect up to 16
+  blocks (23 ms) apart: fx_inserts' bar 3 start (the distortion's shape and the compressor's
+  threshold change there), peak 0.18 on the 303-1 and 0.10 on the 808; fx_master_comp's bar 3
+  (the master's threshold), peak 0.048. The parameter-change
+  timing is also the host's (an automation point reaches the first block at or after it).
+- **The PCF's settle**: the plugin's PCF has settled 9088 blocks, the instrument's own 250, so
+  they differ for about 1.7 s after a start: fx_inserts' bar 1 on the 303-2, peak 0.13.
+- **The delay's send** is taken after the DAW's pan: a panned channel feeds `(L + R) / 2` of its
+  panned signal, where ReBirth feeds the unpanned signal (ReBirth's Vintage sound model,
+  `song+0x16D`, feeds the panned one, as the plugin does). What remains in fx_delay (peak
+  0.006, RMS 0.0005 per bar; its sends come from panned channels and its delay settings
+  change) is this and the update phase above, not split between them.
+- **One distortion and one PCF object** serve the channels routed to them in ReBirth (their
+  state moves with the routing); the plugins have one each per instance.
+- **The PCF's 64-frame block clock** is the plugin's, from its activation, and may be offset by
+  up to 63 frames from the instrument's when the host's start is not on a block boundary of
+  both.
+- **Level and pan curves**: the DAW's faders stand in for ReBirth's tables; set to the same
+  gains (the generator does) they are exact, and REAPER ramps an envelope's change the way
+  ReBirth glides when the points are per block; a fader moved by hand jumps.
+- **Resampling** at host rates other than 44.1 kHz, as the instrument (section 4.1).
+
+The user's listening check of the generated projects against the songs played directly is
+task-351's criterion 10.
+
+### 14.5 CLAP and Audio Unit (this fork's addition)
+
+The fork exports the four effect plugins as CLAP plugins too (`nice_export_clap!` beside
+`nice_export_vst3!`, in the same order), and through the CLAP as Audio Unit effects (one
+`OpenRB-338.component`, `scripts/package-plugin-au-macos.sh`, which gives each unit its code by
+its name):
+
+| Plugin | CLAP id | Audio Unit | CLAP features |
+|---|---|---|---|
+| OpenRB-338 PCF | `io.github.pingw33n.openrb-338.pcf` | `aufx RbPc Orb3` | audio-effect, filter, stereo |
+| OpenRB-338 Distortion | `io.github.pingw33n.openrb-338.distortion` | `aufx RbDs Orb3` | audio-effect, distortion, stereo |
+| OpenRB-338 Delay | `io.github.pingw33n.openrb-338.delay` | `aufx RbDl Orb3` | audio-effect, delay, stereo |
+| OpenRB-338 Compressor | `io.github.pingw33n.openrb-338.compressor` | `aufx RbCm Orb3` | audio-effect, compressor, stereo |
+
+The CLAP ids and the Audio Unit codes are those of the fork's own earlier effect plugins
+(2026-12-01), which these replace, so CLAP and Audio Unit projects saved with them find the
+plugins again; their parameters and VST3 class ids are this section's, so such a project's
+effect settings and its VST3 effects do not carry over.
+
+## 15. MIDI output (this fork's addition, task-332)
 
 Not upstream's: the fork's branch `feat/midi-out` builds task-332 with task-331's recommended
 answers. The plugin declares a MIDI event output (`MIDI_OUTPUT = Basic`) beside its audio buses,
@@ -2142,113 +2682,6 @@ sends nothing.
 and whether each delays it by the plugin's latency as it does the audio, is the user's check
 (task-332 AC 5; no REAPER test was written).
 
-## 15. ReBirth's effects as plugins of their own (task-351; CLAP and AU: this fork's addition)
-
-Task-351's design, built on this fork's branch `feat/fx-plugins`; the fork adds the CLAP and
-Audio Unit exports. ReBirth's four effects are four more plugins in the same library, so the
-same `OpenRB-338.vst3` and `OpenRB-338.clap` bundles (and the one `OpenRB-338.component`) hold
-them beside the instrument: one build, one install. The instrument's audio, parameters, ids
-and state do not change (`tests/param_ids.txt`, `corpus_golden`).
-
-| Plugin | VST3 class id | CLAP id | Audio Unit | VST3 category; CLAP features |
-|---|---|---|---|---|
-| OpenRB-338 PCF | `458ADBAD-2D30-41F1-8BBB-EE273BCFF774` | `io.github.pingw33n.openrb-338.pcf` | `aufx RbPc Orb3` | Fx\|Filter; audio-effect, filter, stereo |
-| OpenRB-338 Delay | `CB95E540-3CB5-42EE-AE8E-0C49B8E99182` | `io.github.pingw33n.openrb-338.delay` | `aufx RbDl Orb3` | Fx\|Delay; audio-effect, delay, stereo |
-| OpenRB-338 Distortion | `FB3737F1-65EB-41C2-8C74-10030E6EEAFE` | `io.github.pingw33n.openrb-338.distortion` | `aufx RbDs Orb3` | Fx\|Distortion; audio-effect, distortion, stereo |
-| OpenRB-338 Compressor | `DC4FF8A1-939D-4139-B615-33A5BA30CC80` | `io.github.pingw33n.openrb-338.compressor` | `aufx RbCm Orb3` | Fx\|Dynamics; audio-effect, compressor, stereo |
-
-The class ids were made once (Python's `uuid.uuid4`, 2026-12-01; `src/fx/mod.rs`). The library
-exports the instrument first, then the four in this order (`nice_export_vst3!` and
-`nice_export_clap!` take several plugin types). Each has a stereo input and a stereo output, no
-MIDI, and reports its latency: 64 samples at 44.1 kHz, 142 at 48 kHz.
-
-**Parameters.** Each plugin's parameters are the effect's controllers with the instrument's
-ranges, defaults, names and texts (section 3), under ids of their own: `fx<device>c<controller>`
-(`fx7c0`..`fx7c6` the PCF, `fx5c0`..`fx5c4` the delay, `fx6c0`..`fx6c2` the distortion,
-`fx8c0`..`fx8c2` the compressor), so no id is shared by two of the five plugins. The delay has
-one more, `fx5send` "Delay Send" (0..127, default 127): ReBirth's channel send knob. The meter
-bytes are not parameters. The state is the parameters alone. Once released, these ids follow
-the state rule and never change (`src/fx/tests.rs` lists them).
-
-**The DSP** is the engine's own (`orb_engine::pcf`, `delay`, `dist`, `comp`), at 44.1 kHz in
-64-frame blocks (`src/fx/dsp.rs`). Before each block the changed parameters are set on the effect
-(its controller messages, as the panel's), and every 16th block the effects' meter update runs
-and the delay's send gain is taken, as the mixer update does; the meter index advances by 23 a
-block. At other host rates the input is resampled to 44.1 kHz with the instrument's windowed-sinc
-kernel (`resample::weights`) and the output back with the same kernel; the output is the
-effect's signal `L` host frames late, `L = W_down + ceil((W_up + 64) * rate / 44100) + 2`, the
-reported latency (142 at 48 kHz).
-
-**Stereo.**
-- PCF, distortion and compressor: two independent copies, one per side. A mono input (L = R, as
-  the instrument's per-device outputs carry) gives on each side the engine's mono effect, sample
-  for sample. ReBirth's compressor on the master is linked (one detector over both sides); the
-  plugin's two copies are not, so on a stereo master it differs where the sides differ.
-- Delay: the dry stereo input passes unchanged; the mono mix `(L + R) / 2` of the input, times
-  the send gain `T[127] * T[send] + 1e-6` (the mixer's 0x10012CCD for a channel at full level),
-  feeds ReBirth's mono send bus, and the delay adds its return, panned by its Pan, to the output.
-  `(L + R) / 2` makes a mono input the send bus's input itself, so a mono input gives ReBirth's
-  send and return for a channel at level 127 with the same send.
-
-**Host sync.** As the instrument's (section 8): each call records the host's transport; block `m`
-reads the record in force at its first input frame. The tempo is the host's (BPM*1000; 120 BPM
-when the host reports none): the delay's time in steps follows it. While the host plays with a
-position, the clock is the host's tick (192 a quarter note) plus one block at the tempo, as the
-note-mode clock gives the instrument's PCF (section 9.5), so the PCF's 55 patterns follow the
-host's position, seeks and loops; otherwise the clock runs on at the tempo from where it was.
-
-**The editor** (`src/fx/editor.rs`) shows the effect's section of the modern skin's panel
-(`pcf.bg`, `delay.bg`, `dist.bg`, `comp.bg`) at three times its size, drawn by the skin and played
-with the panel's own control behavior (`orb_ui::model::Panel`: the knob and fader drags, the
-switches, the arrows), under a menu bar with Help > About (the name, the version, the project
-page). The delay's Send is a slider under its section. The meters are not shown.
-
-**Rebuilding ReBirth's chain in a DAW** so that it sounds the same:
-- Take the instrument's per-device outputs (section 13) and turn the device's inserts and its
-  delay send off inside the instrument (or take its channel out of the Mix with Options > Output
-  Routing).
-- On a channel's track the inserts go in ReBirth's order: Distortion, then PCF, then Compressor.
-- The channel level and pan go on the DAW's fader and pan. Pan the dry signal before the Delay:
-  in ReBirth the echoes follow the delay's pan, not the channel's. For one delay shared by
-  several channels, put the Delay on a bus fed by the tracks' sends.
-- Put the Compressor on the DAW's master bus to stand in for ReBirth's master compressor.
-- Known differences, inaudible: the level and pan curves are the DAW's; the PCF's 64-frame block
-  clock may be offset by up to 63 frames from the instrument's; parameter changes take effect at
-  the next 64-frame block; at other rates the resampling; the master compressor is not linked.
-
-**Audio Unit** (this fork's; `crates/orb-plugin/au/CMakeLists.txt`,
-`scripts/package-plugin-au-macos.sh`). clap-wrapper's build helper makes one component for the
-whole CLAP, with one AudioComponents entry per plugin, each opening its plugin by index; it takes
-the type from the plugin's first CLAP feature (aumu, aufx). Given one subtype for a CLAP of
-several plugins it would give all five the same codes and fail on the duplicate, and nice-plug's
-CLAP entry has no `clap.plugin-factory-info-as-auv2.draft0` factory to name each subtype, so the
-CMake call passes the manufacturer only and the script sets the permanent subtypes in the
-component's Info.plist after the build, by entry name: `aumu Rb38 Orb3` for the instrument as
-before, and the effects' codes above. The workflow `plugin-au-macos.yml` runs `auval` on all
-five. Not yet run on a Mac.
-
-**Tests.** `src/fx/dsp/tests.rs`: at 44.1 kHz a mono input through each plugin equals, 64 frames
-late, the engine's effect driven as the mixer drives it, sample for sample (the inserts on each
-side, the delay's dry input plus its return); a stereo input gives each side its own effect; the
-delay echoes `(L + R) / 2` and passes the dry input, and off it passes the input unchanged; the
-clock takes the host's tick and tempo; the output does not depend on the call sizes (44.1 and
-48 kHz); at 48 kHz the output is the engine's effect of the same input read through an
-independent long windowed sinc, within -55 dB (PCF), -90 dB (delay), -48 dB (distortion, whose
-harmonics above 20 kHz the conversions remove) and -120 dB (compressor) of difference RMS
-(measured -58.8, -96.4, -52.4 and -135.1). `src/fx/tests.rs`: the parameter ids are fixed and
-unique across the five plugins, the parameters are the instrument's controllers, every plugin has
-its own names and ids, the sections hold their controls. `tests/fx_plugins.rs`: the CLAP factory
-of the built library has the five plugins in order with their ids and stereo ports, and each
-effect's state round-trips (values set by the host's parameter events, saved, loaded into a new
-instance, saved again to the same bytes). clap-validator 0.4.1 on the Windows build of the
-library (2026-12-01): 192 tests over the five plugins, 155 passed, 0 failed, 37 skipped. Its
-process tests found the PCF's filter decaying into subnormal values on silence; the plugins'
-output flushes a subnormal sample to zero (`fx::dsp::flush`), which changes no other value.
-
-**Not done** (task-351's REAPER part): the test songs, the `tools/` script that turns a song into
-a REAPER project with the effect plugins, the opt-in REAPER comparison and the user's listening
-check.
-
 ## 16. Panic (this fork's addition)
 
 Not upstream's. The editor's menu bar has a Panic button at its right end (`docs/ui_spec.md`
@@ -2261,7 +2694,7 @@ the count before each engine block (`core.rs`, `next_block`) and, when it change
    sections are let go (the path of `Command::NotesOff`, task-258), and every sound stops at
    once (`Engine::panic`: the 303s' gates, amp, envelopes and filter state; the 808's and 909's
    voices; the delay's line; the PCF's filter state; the send bus and the leftover samples);
-2. ends the MIDI output's notes (section 14, `MidiOut::panic`): a note-off at the block's host
+2. ends the MIDI output's notes (section 15, `MidiOut::panic`): a note-off at the block's host
    frame for every note that is on, queued or received by the host; the waiting note-offs and
    the 303s' sounding keys are forgotten, so instruments downstream stop too.
 

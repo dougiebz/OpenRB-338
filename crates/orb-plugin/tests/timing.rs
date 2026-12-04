@@ -174,3 +174,46 @@ fn at_48000_the_output_is_resampled_and_deterministic() {
     let (p44, p48) = (peak(&at44), peak(&at48));
     assert!((p48 / p44 - 1.0).abs() < 0.1, "peaks {p44} and {p48}");
 }
+
+/// task-263: the host rolls from beat 0 at 125 BPM, where block 1323 starts exactly on bar 2's
+/// tick (768); calls of any size give the same output. The host's position of each call is
+/// its own rounded f64, so the block's position extrapolated from the call in force landed on
+/// 768.0 or on 767.9999999999999 by where the call started, and the output differed from bar
+/// 2 on (calls of 256 and 512 frames from output frame 92161).
+#[test]
+fn buffer_sizes_give_the_same_output_on_an_exact_tick() {
+    const RATE: u32 = 48_000;
+    const BPM: f64 = 125.0;
+    // 4 s: bar 2 at 1.92 s, bar 3 at 3.84 s
+    const N: usize = 4 * RATE as usize;
+    let play = |buf: usize| {
+        let p = with_song("full_mix");
+        let mut core = activate(&p, RATE);
+        let (mut l, mut r) = (vec![0f32; N], vec![0f32; N]);
+        let mut pos = 0;
+        while pos < N {
+            let end = (pos + buf).min(N);
+            let t = HostTransport {
+                playing: true,
+                tempo: Some(BPM),
+                pos_beats: Some(pos as f64 * BPM / 60.0 / RATE as f64),
+            };
+            core.process_with(&mut l[pos..end], &mut r[pos..end], &p.values(), &t, &[]);
+            pos = end;
+        }
+        l.into_iter()
+            .zip(r)
+            .flat_map(|(a, b)| [a, b])
+            .collect::<Vec<f32>>()
+    };
+    let want = play(64);
+    assert!(peak(&want) > 0.05, "the song plays");
+    for buf in [256, 512, 1024] {
+        let got = play(buf);
+        let first = want.iter().zip(&got).position(|(a, b)| a != b);
+        assert_eq!(
+            first, None,
+            "buffer size {buf}: first difference at sample {first:?}"
+        );
+    }
+}

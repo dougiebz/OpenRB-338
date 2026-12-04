@@ -199,8 +199,12 @@ fn session(rate: u32) {
         set(&p, "g20", 10 * k as i32);
         set(&p, "d5c1", 1 + k as i32);
         set(&p, "d7c6", (k % 2) as i32);
-        // task-300: Options > Output Routing, a device out of the Mix and drums off their bus
-        p.set_routing(OutputRouting::from_bits(!(0b1001_0000_0101 << k)));
+        // task-300: Options > Output Routing, a device out of the Mix and drums off their bus;
+        // task-364: a Delay box unchecked (its echo line starts) and checked again
+        let delay = orb_engine::frame::TAP_ECHO + k % 4;
+        p.set_routing(OutputRouting::from_bits(
+            !(0b1001_0000_0101 << k) & !(1 << delay),
+        ));
         events += run(&p, &mut core, &mut h, 3000, buf);
     }
     // Gate Pattern Mode (task-218) from frame 60000: the gates open, switch and close with the
@@ -289,11 +293,60 @@ fn process_does_not_allocate_when_resampling() {
     session(44_101);
 }
 
+/// task-351: the effect plugins' process side (`FxCore::process`) allocates and frees
+/// nothing, with the parameters changing between the calls (every parameter through its
+/// range), the host playing, stopping, jumping and changing its tempo, at 44.1 kHz, 48 kHz and
+/// 44101 Hz, in buffers of 1 to 4096 frames.
+#[test]
+fn the_effects_do_not_allocate() {
+    use orb_plugin::fx::{Effect, FxCore, FxParams, MAX_PARAMS};
+    for e in [
+        Effect::Pcf,
+        Effect::Distortion,
+        Effect::Delay,
+        Effect::Compressor,
+    ] {
+        for rate in [44_100u32, 48_000, 44_101] {
+            let p = FxParams::new(e);
+            let mut values: [i32; MAX_PARAMS] = p.values();
+            let mut core = FxCore::new(e, rate, &values, p.shared.clone());
+            let (mut l, mut r) = (vec![0.1f32; 4096], vec![-0.2f32; 4096]);
+            let mut count = 0;
+            let mut beats = 0.0;
+            for (k, buf) in [1usize, 63, 64, 65, 512, 4096, 7, 1000]
+                .into_iter()
+                .enumerate()
+            {
+                for (i, f) in e.params().iter().enumerate() {
+                    let span = (f.spec.max - f.spec.min) as i32 + 1;
+                    values[i] = f.spec.min as i32 + (k as i32 * 37 + i as i32 * 11) % span;
+                }
+                let t = HostTransport {
+                    playing: k % 3 != 2,
+                    tempo: if k == 4 {
+                        None
+                    } else {
+                        Some(90.0 + 10.0 * k as f64)
+                    },
+                    pos_beats: if k == 5 { None } else { Some(beats) },
+                };
+                beats += if k == 3 {
+                    7.5
+                } else {
+                    buf as f64 / rate as f64
+                };
+                count += armed(|| core.process(&mut l[..buf], &mut r[..buf], &values, &t));
+            }
+            assert_eq!(count, 0, "{e:?} at {rate}: allocations in process");
+        }
+    }
+}
+
 #[test]
 fn the_process_side_holds_no_lock() {
     let src = common::root().join("crates/orb-plugin/src");
     let mut bad = Vec::new();
-    for f in ["core.rs", "resample.rs", "params.rs"] {
+    for f in ["core.rs", "resample.rs", "params.rs", "fx.rs"] {
         let text = std::fs::read_to_string(src.join(f)).unwrap();
         for w in [
             "Mutex",

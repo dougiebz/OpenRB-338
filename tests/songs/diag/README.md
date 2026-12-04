@@ -166,3 +166,15 @@ Short songs (2 to 4 bars) that each isolate one engine feature, for the referenc
 | `tempo_66_667` | Tempo 66.667 BPM, 2 bars of 303 line and 808 kick/snare: odd exported length (final partial 2048-frame chunk) and 64-frame block quantization. | 2 bars at 66.667 BPM |
 | `tempo_200_003` | Tempo 200.003 BPM, 2 bars of 303 line and 808 kick/snare: odd exported length (final partial 2048-frame chunk) and 64-frame block quantization. | 2 bars at 200.003 BPM |
 | `full_mix` | Everything at once for 4 bars at 130 BPM: both 303s, 808, 909, distortion on 303 #1, PCF on the 909, triplet delay on 303 #1, master compressor, pan spread. | 4 bars at 130 BPM |
+| `patlen0_303` | TB-303 #1 line on A1, then A2 (another line) of length 0 selected at bar 2: the step function's div by zero (0x10025423) faults every render call from there (OB-27), so the export repeats its last written chunk (OB-8). | 2 bars at 120 BPM |
+| `patlen0_808_off` | TB-303 #1 line, and the 808 off with its A1 of length 0: the div (0x10027713) comes before the enable check, so every render call faults from the first step: all zeros. | 2 bars at 120 BPM |
+| `patlen0_909` | TB-303 #1 line and 909 hits on A1, then the 909's A2 of length 0 selected at bar 2: the div (0x1002AB49) faults every render call from there. | 2 bars at 120 BPM |
+| `patlen20_303` | TB-303 #1 A1 of length 20: steps 16..19 read A2's header and its steps 0..3 shifted by two bytes (A2: a line with slides and accents). | 2 bars at 120 BPM |
+| `patlen20_808` | TR-808 A1 of length 20 (bass and closed hihat on 0,4,8,12): steps 16..19 read A2's header (step 16: AC = A2's shuffle flag, bass = its length 16) and its steps 0..3. | 2 bars at 120 BPM |
+| `patlen20_909` | TR-909 A1 of length 20 (bass and closed hihat on 0,4,8,12): steps 16..19 read A2's header (step 16: bass = 16, a value the main pass skips) and its steps 0..3 (values 1..3). | 2 bars at 120 BPM |
+| `patlen255_303` | TB-303 #1 A1 of length 255 over 2 bars: steps 16..31 read A2 (a second line) shifted by two bytes. | 2 bars at 120 BPM |
+| `patlen255_808` | TR-808 A1 of length 255 over 4 bars: steps 16..63 read A2, A3 and A4 (their headers too) shifted by two bytes. | 4 bars at 120 BPM |
+| `patlen255_909` | TR-909 A1 of length 255 over 4 bars: steps 16..63 read A2, A3 and A4 (their headers too) shifted by two bytes. | 4 bars at 120 BPM |
+| `patlen_live_303` | TB-303 #1 plays D8 (the last pattern) of length 17: step 16 reads the live parameter block (+0xC7C): note = enabled 1, slide = pattern 31, accent = tune, up = cutoff 40, down = resonance 40, rest = env mod 0, so it plays. | 2 bars at 120 BPM |
+| `patlen_live_808` | TR-808 plays D8 (the last pattern) of length 18: steps 16 and 17 read the live parameter block (+0x1890), its bytes 0..23 (the enable flag, the pattern, the knobs) as the steps' 12 columns. | 2 bars at 120 BPM |
+| `patlen_live_909` | TR-909 plays D8 (the last pattern) of length 18: steps 16 and 17 read the live parameter block (+0x1891), its bytes 0..23 (the enable flag, the pattern, the knobs) as the steps' 12 columns. | 2 bars at 120 BPM |

@@ -6,9 +6,13 @@
 //! name, and its tooltip the output's VST3 bus index, "#N" (Mix is bus 0, so 303-1 is #1 and
 //! 909 RC #26; the user's review of 2026-11-25: REAPER numbers its pins flat from 1, so a
 //! number on the label did not match REAPER's, and other hosts show the names).
+//!
+//! Under each device of To Mix-L/R a "Delay" box (task-364, the user's design of 2026-12-03):
+//! unchecked, the device's delay echoes go to its own output instead of Mix-L/R. Checking a
+//! device checks its Delay, unchecking a Delay unchecks its device ([`toggle`]).
 
 use egui::{self, Context, Key, Modifiers, RichText};
-use orb_engine::frame::{OutputRouting, TAP_808, TAP_909};
+use orb_engine::frame::{OutputRouting, TAP_808, TAP_909, TAP_ECHO};
 use orb_engine::{tr808, tr909};
 
 use crate::app::App;
@@ -58,6 +62,48 @@ pub fn columns() -> [Column; 3] {
 /// A box's tooltip: its output's VST3 bus index, "#7" for the 808's LT.
 pub fn tooltip(number: usize) -> String {
     format!("#{number}")
+}
+
+/// The Delay boxes' label (task-364).
+pub const DELAY: &str = "Delay";
+
+/// The window's header text, the user's wording (task-364 review, 2026-12-03), one paragraph a
+/// line, wrapped to the columns' width.
+pub const HEADER: [&str; 3] = [
+    "Each checkbox is one of the plugin's outputs.",
+    "Unchecked, an output leaves the Mix or the instrument's channel.",
+    "Delay checkbox changes where delay's echoes are routed: the Mix or the instrument's \
+     channel.",
+];
+
+/// A column's least width; the header wraps to the three columns' width.
+const COLUMN_W: f32 = 110.0;
+
+/// The tooltip of device `device`'s Delay box (task-364 review): where its echoes go now,
+/// "Echoes routed to Mix-L/R" checked, "Echoes routed to 303-1" (the device's name) unchecked.
+pub fn delay_tooltip(device: &str, on: bool) -> String {
+    format!("Echoes routed to {}", if on { "Mix-L/R" } else { device })
+}
+
+/// The routing bit of device c's Delay box ([`OutputRouting::delay_to_mix`]).
+pub const fn delay_bit(c: usize) -> usize {
+    TAP_ECHO + c
+}
+
+/// The routing bits after a click on box `k` (bus k's box, k + 1 its VST3 index, or a Delay
+/// box, [`delay_bit`]): the box flips; a device checked checks its Delay, a Delay unchecked
+/// unchecks its device; unchecking a device leaves its Delay, and a Delay may be checked
+/// with its device unchecked. So a device in Mix-L/R always has its Delay checked.
+pub fn toggle(bits: u32, k: usize) -> u32 {
+    let b = bits ^ (1 << k);
+    let on = b & (1 << k) != 0;
+    if k < DEVICES.len() && on {
+        b | (1 << delay_bit(k))
+    } else if (delay_bit(0)..delay_bit(DEVICES.len())).contains(&k) && !on {
+        b & !(1 << (k - delay_bit(0)))
+    } else {
+        b
+    }
 }
 
 /// The id of the window of an open (`App::routing_serial`).
@@ -125,25 +171,41 @@ impl App {
             .max_height((screen.height() - 40.0).max(120.0))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    // two short lines: an auto-sized window would stretch to a long one
-                    for line in [
-                        "Each box is one of the plugin's outputs.",
-                        "Unchecked, an output leaves the Mix or its machine.",
-                    ] {
-                        ui.label(RichText::new(line).color(INK_DIM));
-                    }
+                    // wrapped to the columns' width: an auto-sized window would stretch to a
+                    // long line
+                    let width = 3.0 * COLUMN_W + 2.0 * ui.spacing().item_spacing.x;
+                    ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        for line in HEADER {
+                            ui.add(egui::Label::new(RichText::new(line).color(INK_DIM)).wrap());
+                        }
+                    });
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
                         for col in columns() {
                             ui.vertical(|ui| {
-                                ui.set_min_width(110.0);
+                                ui.set_min_width(COLUMN_W);
                                 ui.strong(col.heading);
                                 for (n, name) in col.boxes {
                                     let k = n - 1;
                                     let mut on = bits & (1 << k) != 0;
                                     let r = ui.checkbox(&mut on, name).on_hover_text(tooltip(n));
                                     if r.changed() {
-                                        bits ^= 1 << k;
+                                        bits = toggle(bits, k);
+                                    }
+                                    if k < DEVICES.len() {
+                                        // the device's Delay box, a sub-item of it
+                                        let d = delay_bit(k);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(18.0);
+                                            let mut on = bits & (1 << d) != 0;
+                                            let r = ui
+                                                .checkbox(&mut on, DELAY)
+                                                .on_hover_text(delay_tooltip(name, on));
+                                            if r.changed() {
+                                                bits = toggle(bits, d);
+                                            }
+                                        });
                                     }
                                 }
                             });
@@ -183,5 +245,46 @@ mod tests {
         assert_eq!(cols[2].boxes[10], (26, "RC"));
         assert_eq!(tooltip(cols[2].boxes[10].0), "#26");
         assert_eq!(cols[0].boxes[0], (1, "303-1"));
+    }
+
+    #[test]
+    fn the_delay_tooltip_says_where_the_echoes_go() {
+        assert_eq!(delay_tooltip("303-1", true), "Echoes routed to Mix-L/R");
+        assert_eq!(delay_tooltip("303-1", false), "Echoes routed to 303-1");
+        assert_eq!(delay_tooltip("909", false), "Echoes routed to 909");
+        assert_eq!(
+            HEADER[2],
+            "Delay checkbox changes where delay's echoes are routed: the Mix or the \
+             instrument's channel."
+        );
+    }
+
+    /// task-364: the coupling of a device and its Delay box; from every box checked only
+    /// (on, on), (off, on) and (off, off) are reachable, the other boxes untouched.
+    #[test]
+    fn a_device_and_its_delay_box_are_coupled() {
+        let all = OutputRouting::default().to_bits();
+        for c in 0..4 {
+            let r = |b: u32| {
+                let r = OutputRouting::from_bits(b);
+                (r.to_mix[c], r.delay_to_mix[c])
+            };
+            let d = delay_bit(c);
+            // unchecking the device leaves its Delay
+            let off_on = toggle(all, c);
+            assert_eq!(r(off_on), (false, true));
+            // unchecking the Delay of a device out of the Mix
+            let off_off = toggle(off_on, d);
+            assert_eq!(r(off_off), (false, false));
+            // checking the Delay with the device unchecked
+            assert_eq!(r(toggle(off_off, d)), (false, true));
+            // checking the device checks its Delay
+            assert_eq!(toggle(off_off, c), all);
+            // unchecking the Delay of a device in the Mix unchecks the device
+            assert_eq!(r(toggle(all, d)), (false, false));
+            assert_eq!(toggle(all, d) | (1 << c) | (1 << d), all);
+        }
+        // a drum box is not coupled
+        assert_eq!(toggle(all, TAP_808), all & !(1 << TAP_808));
     }
 }

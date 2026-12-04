@@ -27,6 +27,7 @@ pub mod drum_editor;
 pub mod editor_frame;
 pub mod embed;
 pub mod error_box;
+pub mod fx_view;
 pub mod gen_history;
 pub mod groove;
 pub mod info;
@@ -60,3 +61,4 @@ pub mod template;
 pub mod version;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+pub mod web_renderer;

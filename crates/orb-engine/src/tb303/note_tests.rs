@@ -56,7 +56,7 @@ fn both(
     b.set_sound_model(vintage);
     let (mut oa, mut ob) = (Vec::new(), Vec::new());
     for k in 0..blocks {
-        a.step(k as i32 * TICKS, k as i32 * TICKS, 120_000);
+        a.step(k as i32 * TICKS, k as i32 * TICKS, 120_000).unwrap();
         for &(at, note, velocity) in events {
             if at == k {
                 if velocity == 0 {

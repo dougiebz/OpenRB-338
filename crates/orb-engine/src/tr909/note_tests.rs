@@ -145,7 +145,7 @@ fn a_flam_note_plays_as_a_flam_step() {
                 let what = format!("flam {flam} AC {ac} {case:?}");
                 let mut fired = false;
                 for t in 0..47 {
-                    a.step(t, t, 120_000);
+                    a.step(t, t, 120_000).unwrap();
                     let x = block(&mut a, t);
                     let y = block(&mut b, t);
                     assert_eq!(x.map(f32::to_bits), y.map(f32::to_bits), "{what} tick {t}");
@@ -201,7 +201,7 @@ fn each_gm_note_plays_as_a_step_of_its_band() {
             let pat = &mut a.patterns[..PATTERN_LEN];
             pat[2 + col] = value;
             pat[2 + AC] = ac;
-            a.step(0, 0, 120_000);
+            a.step(0, 0, 120_000).unwrap();
             let mut b = device(100);
             b.live[ACCENT] = 45;
             b.key_on(note, velocity);

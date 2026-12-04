@@ -334,28 +334,13 @@ impl Player {
         }
         match c {
             Command::Load(mut e) => {
-                let r = {
-                    let mut recipes = self.recipes.borrow_mut();
-                    let i = recipes
-                        .iter()
-                        .position(|r| e.build_id != 0 && r.id == e.build_id)
-                        .expect("a song for this player is built by Player::build");
-                    recipes.remove(i).expect("in range")
-                };
-                let kit = r.kit.as_ref().map(|s| self.kit(s));
-                let patterns = std::array::from_fn(|c| {
-                    e.frame.devices.channels[c]
-                        .patterns_mut()
-                        .map(|p| p.to_vec())
-                        .unwrap_or_default()
-                });
-                debug_assert_eq!(e.frame.devices.channels.len(), PATTERN_DEVICES.len());
-                self.post(ToWorklet::Load(Box::new(wire::Load {
-                    image: r.image,
-                    kit,
-                    patterns,
-                })));
+                let l = self.load_message(&mut e);
+                self.post(ToWorklet::Load(l));
                 self.moved(None);
+            }
+            Command::Next { id, mut song } => {
+                let load = self.load_message(&mut song);
+                self.post(ToWorklet::Next { id, load });
             }
             Command::Mod(m) => {
                 let id = self.kit(m.samples());
@@ -388,6 +373,31 @@ impl Player {
         Ok(())
     }
 
+    /// The recipe of an engine this player built, as the worklet builds it again.
+    fn load_message(&mut self, e: &mut Engine) -> Box<wire::Load> {
+        let r = {
+            let mut recipes = self.recipes.borrow_mut();
+            let i = recipes
+                .iter()
+                .position(|r| e.build_id != 0 && r.id == e.build_id)
+                .expect("a song for this player is built by Player::build");
+            recipes.remove(i).expect("in range")
+        };
+        let kit = r.kit.as_ref().map(|s| self.kit(s));
+        let patterns = std::array::from_fn(|c| {
+            e.frame.devices.channels[c]
+                .patterns_mut()
+                .map(|p| p.to_vec())
+                .unwrap_or_default()
+        });
+        debug_assert_eq!(e.frame.devices.channels.len(), PATTERN_DEVICES.len());
+        Box::new(wire::Load {
+            image: r.image,
+            kit,
+            patterns,
+        })
+    }
+
     /// Takes the messages that have arrived from the worklet.
     pub fn poll(&mut self) {
         while let Some(b) = self.transport.poll() {
@@ -400,6 +410,7 @@ impl Player {
                     self.snapshot = *snapshot;
                     self.snapshot.frames += self.frames_base;
                     self.snapshot.generation += self.generation_base;
+                    self.snapshot.next_generation += self.generation_base;
                     self.applied = received;
                     while self.tail.front().is_some_and(|&(n, _)| n <= received) {
                         self.tail.pop_front();

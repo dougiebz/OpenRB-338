@@ -1187,3 +1187,206 @@ fn the_vst3_parameters_are_continuous() {
         (vt.base.release)(f as *mut _);
     }
 }
+
+/// task-351: the bundle's factory has the instrument first (its class id unchanged) and the
+/// four effect plugins after it, each with its own class id, the Fx category, one stereo input
+/// and one stereo output, its parameters; through the VST3 calls of an offline render an
+/// impulse comes out of each as out of its process side in-process (`FxCore`).
+#[test]
+fn the_effect_plugins_are_classes_of_the_bundle() {
+    use orb_plugin::fx::{self, CompKind, DelayKind, DistKind, Effect, FxKind, PcfKind};
+    use vst3::ComPtr;
+    use vst3::Steinberg::Vst::{
+        AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, IAudioProcessor,
+        IAudioProcessorTrait, IComponent, IComponentTrait, IEditController, IEditControllerTrait,
+        MediaTypes_, ParameterInfo, ProcessContext, ProcessContext_::StatesAndFlags_, ProcessData,
+        ProcessModes_, ProcessSetup, SymbolicSampleSizes_,
+    };
+    use vst3::Steinberg::{
+        IPluginBaseTrait, IPluginFactory, IPluginFactory2, IPluginFactory2_iid, PClassInfo2,
+        kResultOk,
+    };
+    let classes: [(Effect, [u8; 16], &str, &str); 4] = [
+        (
+            Effect::Pcf,
+            PcfKind::CLASS_ID,
+            "238D10FE0A194FC59BDE6FECB058E8A4",
+            "Fx|Filter",
+        ),
+        (
+            Effect::Distortion,
+            DistKind::CLASS_ID,
+            "B74DC5A5C4F04F268EC11FDB752D3AD6",
+            "Fx|Distortion",
+        ),
+        (
+            Effect::Delay,
+            DelayKind::CLASS_ID,
+            "B5B482F7A4B14F4E956179A3C095B9BB",
+            "Fx|Delay",
+        ),
+        (
+            Effect::Compressor,
+            CompKind::CLASS_ID,
+            "5FE1B0478B7842269551C07EC4712353",
+            "Fx|Dynamics",
+        ),
+    ];
+    let hex = |s: &str| -> Vec<u8> {
+        s.as_bytes()
+            .chunks(2)
+            .map(|h| u8::from_str_radix(std::str::from_utf8(h).unwrap(), 16).unwrap())
+            .collect()
+    };
+    let lib = load();
+    let get: libloading::Symbol<unsafe extern "system" fn() -> *mut IPluginFactory> =
+        unsafe { lib.get(b"GetPluginFactory\0") }.unwrap();
+    unsafe {
+        let f = get();
+        let vt = &*(*f).vtbl;
+        assert_eq!((vt.countClasses)(f), 5);
+        let mut f2: *mut c_void = null_mut();
+        assert_eq!(
+            (vt.base.queryInterface)(f as *mut _, &IPluginFactory2_iid, &mut f2),
+            kResultOk
+        );
+        let f2 = f2 as *mut IPluginFactory2;
+        let mut ci: PClassInfo2 = std::mem::zeroed();
+        assert_eq!(((*(*f2).vtbl).getClassInfo2)(f2, 0, &mut ci), kResultOk);
+        assert_eq!(
+            chars(&ci.name),
+            "OpenRB-338",
+            "the instrument is the first class"
+        );
+        for (i, (e, id, guid, sub)) in classes.into_iter().enumerate() {
+            assert_eq!(id.to_vec(), hex(guid), "{e:?}");
+            let mut ci: PClassInfo2 = std::mem::zeroed();
+            assert_eq!(
+                ((*(*f2).vtbl).getClassInfo2)(f2, i as i32 + 1, &mut ci),
+                kResultOk
+            );
+            if !cfg!(windows) {
+                let cid: Vec<u8> = ci.cid.iter().map(|&c| c as u8).collect();
+                assert_eq!(cid, id.to_vec(), "{e:?}");
+            }
+            assert_eq!(chars(&ci.name), e.name());
+            assert_eq!(chars(&ci.category), "Audio Module Class");
+            assert_eq!(chars(&ci.subCategories), sub);
+            assert_eq!(chars(&ci.vendor), "OpenRB-338");
+
+            let obj = create_instance(f, &ci.cid, &vst3::Steinberg::Vst::IComponent_iid);
+            let component = ComPtr::<IComponent>::from_raw(obj as *mut IComponent).unwrap();
+            assert_eq!(component.initialize(null_mut()), kResultOk);
+            let audio: vst3::Steinberg::Vst::MediaType = MediaTypes_::kAudio as _;
+            let input: vst3::Steinberg::Vst::BusDirection = BusDirections_::kInput as _;
+            let output: vst3::Steinberg::Vst::BusDirection = BusDirections_::kOutput as _;
+            assert_eq!(component.getBusCount(audio, input), 1, "{e:?}");
+            assert_eq!(component.getBusCount(audio, output), 1, "{e:?}");
+            // the parameters, by title (nice-plug adds no MIDI CC parameters without MIDI)
+            let ctl = component.cast::<IEditController>().unwrap();
+            let mut titles = Vec::new();
+            for k in 0..ctl.getParameterCount() {
+                let mut info: ParameterInfo = std::mem::zeroed();
+                assert_eq!(ctl.getParameterInfo(k, &mut info), kResultOk);
+                let n = info.title.iter().position(|&c| c == 0).unwrap();
+                titles.push(String::from_utf16(&info.title[..n]).unwrap());
+            }
+            let want: Vec<String> = e.params().iter().map(|p| e.param_name(p)).collect();
+            assert_eq!(titles, want, "{e:?}");
+
+            // an offline render of an impulse, the host rolling at 120 BPM
+            let processor = component.cast::<IAudioProcessor>().unwrap();
+            let frames = 44_100;
+            let buf = 512;
+            let mode: i32 = ProcessModes_::kOffline as _;
+            let mut setup = ProcessSetup {
+                processMode: mode,
+                symbolicSampleSize: SymbolicSampleSizes_::kSample32 as _,
+                maxSamplesPerBlock: buf as i32,
+                sampleRate: 44_100.0,
+            };
+            assert_eq!(processor.setupProcessing(&mut setup), kResultOk);
+            assert_eq!(component.setActive(1), kResultOk);
+            assert_eq!(processor.setProcessing(1), kResultOk);
+            let mut x = vec![0f32; frames];
+            for k in (100..frames).step_by(5000) {
+                x[k] = 0.8;
+            }
+            let (mut il, mut ir) = (x.clone(), x.clone());
+            let (mut ol, mut or) = (vec![0f32; frames], vec![0f32; frames]);
+            let mut context: ProcessContext = std::mem::zeroed();
+            let flags: u32 = (StatesAndFlags_::kPlaying
+                | StatesAndFlags_::kTempoValid
+                | StatesAndFlags_::kProjectTimeMusicValid) as _;
+            context.state = flags as _;
+            context.sampleRate = 44_100.0;
+            context.tempo = 120.0;
+            context.timeSigNumerator = 4;
+            context.timeSigDenominator = 4;
+            let mut pos = 0;
+            while pos < frames {
+                let n = buf.min(frames - pos);
+                context.projectTimeSamples = pos as i64;
+                context.projectTimeMusic = pos as f64 * 2.0 / 44_100.0;
+                let mut ins = [il[pos..].as_mut_ptr(), ir[pos..].as_mut_ptr()];
+                let mut outs = [ol[pos..].as_mut_ptr(), or[pos..].as_mut_ptr()];
+                let stereo = |chans: &mut [*mut f32; 2]| AudioBusBuffers {
+                    numChannels: 2,
+                    silenceFlags: 0,
+                    __field0: AudioBusBuffers__type0 {
+                        channelBuffers32: chans.as_mut_ptr(),
+                    },
+                };
+                let mut inb = [stereo(&mut ins)];
+                let mut outb = [stereo(&mut outs)];
+                let mut data = ProcessData {
+                    processMode: mode,
+                    symbolicSampleSize: SymbolicSampleSizes_::kSample32 as _,
+                    numSamples: n as i32,
+                    numInputs: 1,
+                    numOutputs: 1,
+                    inputs: inb.as_mut_ptr(),
+                    outputs: outb.as_mut_ptr(),
+                    inputParameterChanges: null_mut(),
+                    outputParameterChanges: null_mut(),
+                    inputEvents: null_mut(),
+                    outputEvents: null_mut(),
+                    processContext: &mut context,
+                };
+                assert_eq!(processor.process(&mut data), kResultOk);
+                pos += n;
+            }
+            assert_eq!(processor.setProcessing(0), kResultOk);
+            assert_eq!(component.setActive(0), kResultOk);
+            // the in-process reference, with the defaults
+            let p = fx::FxParams::new(e);
+            let mut core = fx::FxCore::new(e, 44_100, &p.values(), p.shared.clone());
+            let (mut wl, mut wr) = (x.clone(), x.clone());
+            let mut pos = 0;
+            while pos < frames {
+                let n = buf.min(frames - pos);
+                let t = orb_plugin::core::HostTransport {
+                    playing: true,
+                    tempo: Some(120.0),
+                    pos_beats: Some(pos as f64 * 2.0 / 44_100.0),
+                };
+                core.process(
+                    &mut wl[pos..pos + n],
+                    &mut wr[pos..pos + n],
+                    &p.values(),
+                    &t,
+                );
+                pos += n;
+            }
+            assert!(common::peak(&ol) > 0.01, "{e:?}: the impulses come out");
+            assert_eq!(ol, wl, "{e:?}: left");
+            assert_eq!(or, wr, "{e:?}: right");
+            assert_eq!(component.terminate(), kResultOk);
+            drop(processor);
+            drop(ctl);
+            drop(component);
+        }
+        ((*(*f2).vtbl).base.base.release)(f2 as *mut _);
+        (vt.base.release)(f as *mut _);
+    }
+}

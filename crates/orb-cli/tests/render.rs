@@ -137,7 +137,7 @@ fn no_device_warns() {
     ] {
         let e = stderr(name);
         assert!(!e.contains("not implemented"), "{name}: {e}");
-        assert!(!e.contains("produces silence"), "{name}: {e}");
+        assert!(!e.contains("render calls fault"), "{name}: {e}");
     }
 }
 
@@ -153,7 +153,7 @@ fn a_faulting_pcf_warns() {
         let e = String::from_utf8_lossy(&o.stderr);
         assert!(o.status.success(), "{name}: {e}");
         assert!(
-            e.contains("the original produces silence here")
+            e.contains("the original's render calls fault here")
                 && e.contains("wave 127 has pattern length 0")
                 && e.contains("0x10016811"),
             "{name}: {e}"
@@ -161,6 +161,27 @@ fn a_faulting_pcf_warns() {
         let b = std::fs::read(&wav).unwrap();
         assert!(b[44..].iter().all(|&x| x == 0), "{name}");
     }
+}
+
+/// A step function on a pattern of length 0 faults as the original's does (task-337, OB-27):
+/// the 808 is off, but its divide comes first, so every call faults and the export is all zeros
+/// (the drum machine is built though no step of it plays).
+#[test]
+fn a_zero_length_pattern_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("w.wav");
+    let song = root().join("tests/songs/diag/songs/patlen0_808_off.rbs");
+    let o = render(&song, &wav, &[]);
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{e}");
+    assert!(
+        e.contains("the original's render calls fault here")
+            && e.contains("the 808's pattern A1 has length 0")
+            && e.contains("0x10027713"),
+        "{e}"
+    );
+    let b = std::fs::read(&wav).unwrap();
+    assert!(b[44..].iter().all(|&x| x == 0));
 }
 
 #[test]

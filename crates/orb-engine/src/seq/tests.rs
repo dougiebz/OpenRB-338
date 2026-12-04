@@ -7,7 +7,7 @@
 use super::*;
 use crate::frame::{
     Block, BlockContext, ChannelDevice, ChannelParams, GUARD, InsertEffect, MixerDevice,
-    MixerParams, SendEffect, SongDevice,
+    MixerParams, SendEffect, SongDevice, ZeroLength,
 };
 use crate::test_cell::{Rc, RefCell};
 
@@ -17,6 +17,8 @@ type Log = Rc<RefCell<Vec<String>>>;
 struct Probe {
     name: &'static str,
     log: Log,
+    /// Its step divides by zero (a pattern of length 0, here pattern 7).
+    zero: bool,
 }
 
 impl Probe {
@@ -26,8 +28,12 @@ impl Probe {
 }
 
 impl SongDevice for Probe {
-    fn step(&mut self, tick: i32, shuffled: i32, tempo: i32) {
+    fn step(&mut self, tick: i32, shuffled: i32, tempo: i32) -> Result<(), ZeroLength> {
         self.push(format!("step {tick} {shuffled} {tempo}"));
+        if self.zero {
+            return Err(ZeroLength { pattern: 7 });
+        }
+        Ok(())
     }
     fn relocate(&mut self, tick: i32, _now: i32) {
         self.push(format!("relocate {tick}"));
@@ -63,6 +69,7 @@ fn probes(log: &Log) -> Devices {
     let p = |name| Probe {
         name,
         log: log.clone(),
+        zero: false,
     };
     Devices {
         mixer: MixerDevice::default(),
@@ -114,7 +121,7 @@ impl Rig {
     fn run(&mut self, n: u32) -> Vec<(u32, String)> {
         let mut out = Vec::new();
         for k in 1..=n {
-            self.seq.tick(&mut self.dev);
+            self.seq.tick(&mut self.dev).unwrap();
             out.extend(self.take().into_iter().map(|s| (k, s)));
         }
         out
@@ -166,6 +173,43 @@ fn constants_decode() {
     assert_eq!(SONG_END, 767_231.0);
     assert_eq!(trunc(1.999), 1);
     assert_eq!(trunc(-0.5), 0);
+}
+
+/// A step that divides by zero (task-337, OB-27): the step loop ends at the faulting device (the
+/// 909 after the 808 does not step), and the last tick is not stored (0x1001F479), so the next
+/// block steps the same tick again and faults again.
+#[test]
+fn a_zero_length_step_ends_the_loop_and_keeps_the_last_tick() {
+    let mut r = Rig::new(120_000);
+    r.locate(0);
+    r.play();
+    r.take();
+    r.dev.channels[2] = Box::new(Probe {
+        name: "808",
+        log: r.log.clone(),
+        zero: true,
+    });
+    let f = Fault::PatternZeroLength {
+        device: Device::Tr808,
+        pattern: 7,
+    };
+    let fault = Err(f);
+    // block 1 stays on tick 0; block 2 reaches tick 1
+    assert_eq!(r.seq.tick(&mut r.dev), Ok(false));
+    for _ in 0..3 {
+        assert_eq!(r.seq.tick(&mut r.dev), fault);
+        let t = r.seq.tick_pos();
+        assert!(t > 0);
+        assert_eq!(
+            r.take(),
+            ["303a", "303b", "808"].map(|d| format!("{d} step {t} {t} 120000"))
+        );
+        assert_eq!(r.seq.last_tick, 0);
+    }
+    assert_eq!(
+        f.to_string(),
+        "the 808's pattern A8 has length 0 and divides by zero (0x10027713)"
+    );
 }
 
 /// AC #2: the block of each step at four tempos. A tick n fires in block ceil(n / inc).

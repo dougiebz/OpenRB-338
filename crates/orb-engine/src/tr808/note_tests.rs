@@ -88,7 +88,7 @@ fn each_gm_note_plays_as_a_step_of_its_instrument() {
             let pat = &mut a.patterns[..PATTERN_LEN];
             pat[2 + col] = 1;
             pat[2 + AC] = ac;
-            a.step(0, 0, 0);
+            a.step(0, 0, 0).unwrap();
             // note mode, the switch the other way round: the note names the sound
             let mut b = device(100);
             b.live[ACCENT] = 77;
@@ -247,7 +247,7 @@ fn pattern_steps_set_the_mask_and_the_ac_flags_too() {
     pat[2 + AC] = 1;
     pat[2 + RS] = 1;
     pat[2 + BD] = 1;
-    d.step(0, 0, 0);
+    d.step(0, 0, 0).unwrap();
     // RS_SELECT is 0 by default: the claves
     let s = d.sounding();
     assert_eq!(s.mask, 1 << sound::BD | 1 << sound::CL);

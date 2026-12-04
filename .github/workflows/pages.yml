@@ -170,9 +170,9 @@ jobs:
             --songs-part "$RUNNER_TEMP/web-index/songs.part" \
             --mods-part "$RUNNER_TEMP/web-index/mods.part" \
             --songs-commit "$SONGS_COMMIT" --mods-commit "$MODS_COMMIT" \
-            -o "$RUNNER_TEMP/index.json"
+            -o "$RUNNER_TEMP/index-v2.json" --output-v1 "$RUNNER_TEMP/index.json"
       - name: Build the web app
-        run: scripts/build-web.sh --index "$RUNNER_TEMP/index.json"
+        run: scripts/build-web.sh --index "$RUNNER_TEMP/index-v2.json" --index-v1 "$RUNNER_TEMP/index.json"
       - name: Build the site
         env:
           GH_TOKEN: ${{ github.token }}

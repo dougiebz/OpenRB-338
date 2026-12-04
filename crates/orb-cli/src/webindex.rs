@@ -24,8 +24,13 @@ use crate::{Fail, fail};
 /// The format version of the index (`"version"`).
 pub const VERSION: u32 = 2;
 
-/// The columns of a row of `songs`.
-pub const SONG_COLUMNS: [&str; 16] = [
+/// The columns format 2 added to a song row (task-338); [`format_1`] drops them.
+const V2_COLUMNS: [&str; 4] = ["mode", "loop_on", "loop_start_bar", "loop_bars"];
+
+/// The columns of the full rows, which the parts hold, and from which both formats are made:
+/// format 2 drops [`V2_UNUSED`] (task-348), format 1 drops [`V2_COLUMNS`] and keeps
+/// `last_event_bar`, which the apps deployed before format 2 read.
+const ROW_COLUMNS: [&str; 16] = [
     "dir",
     "file",
     "size",
@@ -43,6 +48,10 @@ pub const SONG_COLUMNS: [&str; 16] = [
     "loop_bars",
     "mod_variants",
 ];
+
+/// The columns no web app reads (task-348): the full rows have them, format 2 does not.
+/// `last_event_bar` is [`SongFacts::last_event_bar`]; `loop_start_bar` counts from 0.
+const V2_UNUSED: [&str; 2] = ["last_event_bar", "loop_start_bar"];
 
 /// The columns of a row of `mods`.
 pub const MOD_COLUMNS: [&str; 6] = ["file", "size", "sha256", "name", "recrypted", "error"];
@@ -65,11 +74,11 @@ pub struct Options<'a> {
     pub mods_commit: Option<&'a str>,
 }
 
-/// What the index derives from the rb-songs collection alone (task-322): the song rows without
+/// What the index derives from the rb-songs collection alone (task-322): the full song rows without
 /// `mod_variants`, which needs the mods, and the folders they index.
 pub struct SongsPart {
     dirs: Vec<String>,
-    /// The rows of the first `SONG_COLUMNS.len() - 1` columns.
+    /// The rows of the first `ROW_COLUMNS.len() - 1` columns.
     rows: Vec<Vec<Value>>,
 }
 
@@ -221,12 +230,12 @@ fn song_row(e: &Entry, dirs: &BTreeSet<&str>) -> Vec<Value> {
             f.last_event_bar().into(),
             if f.song_mode { "song" } else { "pattern" }.into(),
             u8::from(f.looping).into(),
-            f.loop_start_bar.into(),
-            f.loop_bars.into(),
+            f.loop_start_bar().into(),
+            f.loop_bars().into(),
         ]),
         Err(x) => {
             row.push(x.into());
-            row.resize(SONG_COLUMNS.len() - 1, Value::Null);
+            row.resize(ROW_COLUMNS.len() - 1, Value::Null);
         }
     }
     row
@@ -307,9 +316,10 @@ impl ModsPart {
     }
 }
 
-/// The index of the two parts, as compact JSON ending in a newline. `mod_variants` is computed
-/// here, from both parts, so a part made long ago resolves against the mods of today.
-pub fn combine(
+/// The full index of the two parts (`ROW_COLUMNS`, version 2), as compact JSON ending in a
+/// newline. `mod_variants` is computed here, from both parts, so a part made long ago resolves
+/// against the mods of today.
+fn combine(
     songs: SongsPart,
     mods: ModsPart,
     songs_commit: Option<&str>,
@@ -352,7 +362,7 @@ pub fn combine(
         "mods_repo": repo("rb-mods", mods_commit),
         "mods_dir": mods.dir,
         "song_dirs": songs.dirs,
-        "song_columns": SONG_COLUMNS,
+        "song_columns": ROW_COLUMNS,
         "songs": song_rows,
         "mod_columns": MOD_COLUMNS,
         "mods": mods.rows,
@@ -362,8 +372,8 @@ pub fn combine(
     out
 }
 
-/// The index of the two collections, each from its folder or from a part.
-pub fn build(o: &Options) -> Result<String, Fail> {
+/// The full index of the two collections, each from its folder or from a part.
+fn build_full(o: &Options) -> Result<String, Fail> {
     let mods = match o.mods {
         Source::Dir(d) => mods_part(d)?,
         Source::Part(p) => ModsPart::read(p)?,
@@ -373,4 +383,140 @@ pub fn build(o: &Options) -> Result<String, Fail> {
         Source::Part(p) => SongsPart::read(p)?,
     };
     Ok(combine(songs, mods, o.songs_commit, o.mods_commit))
+}
+
+/// The index of the two collections in format 2, the one the current page reads.
+pub fn build(o: &Options) -> Result<String, Fail> {
+    format_2(&build_full(o)?)
+}
+
+/// The index in format 2 and in format 1 (task-346), both from one read of the collections.
+pub fn build_both(o: &Options) -> Result<(String, String), Fail> {
+    let full = build_full(o)?;
+    Ok((format_2(&full)?, format_1(&full)?))
+}
+
+/// The format 2 index of the full one: the columns of [`V2_UNUSED`] dropped (task-348). The
+/// version stays 2: the page reads the columns by name and none of these, so it does not
+/// notice, and a version bump would rename the file and leave the apps of today behind.
+fn format_2(full: &str) -> Result<String, Fail> {
+    drop_columns(full, &V2_UNUSED, VERSION)
+}
+
+/// The full index `index` (as [`build_full`] makes it) in format 1, the layout of before
+/// task-338: version 1 and the song rows without the columns of [`V2_COLUMNS`], with
+/// `last_event_bar` (the format 2 file no longer has it, task-348). The Pages build
+/// keeps publishing it as `index.json` for the web apps deployed before format 2 (task-346,
+/// docs/web.md section 8.5).
+pub fn format_1(index: &str) -> Result<String, Fail> {
+    drop_columns(index, &V2_COLUMNS, 1)
+}
+
+/// The full index `index` without the song columns `drop`, with `version`.
+fn drop_columns(index: &str, drop: &[&str], version: u32) -> Result<String, Fail> {
+    let bad = |m: &str| fail(1, format!("not an index of format {VERSION}: {m}"));
+    let mut v: Value = serde_json::from_str(index).map_err(|e| bad(&e.to_string()))?;
+    if v["format"] != "orb-web-index" || v["version"] != VERSION {
+        return Err(bad("format or version"));
+    }
+    let cols: Vec<String> = serde_json::from_value(v["song_columns"].take())
+        .map_err(|e| bad(&format!("song_columns: {e}")))?;
+    let keep: Vec<bool> = cols.iter().map(|c| !drop.contains(&c.as_str())).collect();
+    let pick = |(i, row): (usize, &Value)| -> Result<Vec<Value>, Fail> {
+        let row = row
+            .as_array()
+            .ok_or_else(|| bad(&format!("songs[{i}] is not an array")))?;
+        if row.len() != keep.len() {
+            return Err(bad(&format!(
+                "songs[{i}] has {} values for {} columns",
+                row.len(),
+                keep.len()
+            )));
+        }
+        Ok(row
+            .iter()
+            .zip(&keep)
+            .filter(|(_, k)| **k)
+            .map(|(x, _)| x.clone())
+            .collect())
+    };
+    let rows = v["songs"]
+        .as_array()
+        .ok_or_else(|| bad("no songs"))?
+        .iter()
+        .enumerate()
+        .map(pick)
+        .collect::<Result<Vec<_>, _>>()?;
+    v["song_columns"] = cols
+        .into_iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(c, _)| c)
+        .collect();
+    v["songs"] = rows.into();
+    v["version"] = version.into();
+    let mut out = serde_json::to_string(&v).expect("a JSON value serializes");
+    out.push('\n');
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{V2_UNUSED, drop_columns, format_1, format_2};
+
+    fn index(songs: &str) -> String {
+        format!(
+            concat!(
+                r#"{{"format":"orb-web-index","version":2,"#,
+                r#""song_columns":["dir","mode","loop_on","loop_start_bar","loop_bars"],"#,
+                r#""songs":{}}}"#
+            ),
+            songs
+        )
+    }
+
+    #[test]
+    fn format_1_drops_the_new_columns() {
+        let out = format_1(&index("[[0,\"song\",1,0,8]]")).unwrap();
+        assert!(
+            out.contains(r#""version":1"#) && out.contains(r#""songs":[[0]]"#),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn format_2_drops_the_unread_columns() {
+        let full = concat!(
+            r#"{"format":"orb-web-index","version":2,"#,
+            r#""song_columns":["dir","last_event_bar","mode","loop_start_bar"],"#,
+            r#""songs":[[0,5,"song",0]]}"#
+        );
+        let out = format_2(full).unwrap();
+        assert!(
+            out.contains(r#""version":2"#)
+                && out.contains(r#""song_columns":["dir","mode"]"#)
+                && out.contains(r#""songs":[[0,"song"]]"#),
+            "{out}"
+        );
+        assert_eq!(V2_UNUSED.len(), 2);
+        assert!(
+            drop_columns(full, &V2_UNUSED, 3)
+                .unwrap()
+                .contains(r#""version":3"#)
+        );
+    }
+
+    #[test]
+    fn format_1_refuses_a_malformed_index() {
+        for songs in [
+            "[[0,\"song\",1,0]]",
+            "[5]",
+            "[[0,\"song\",1,0,8,9]]",
+            "null",
+        ] {
+            assert!(format_1(&index(songs)).is_err(), "{songs}");
+        }
+        assert!(format_1(&index("[]").replace("\"version\":2", "\"version\":1")).is_err());
+        assert!(format_1("{").is_err());
+    }
 }

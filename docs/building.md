@@ -578,7 +578,7 @@ equal|DIFF`, the last word against the entry's `wav_sha256`), renders as `corpus
 recrypted mod), in parallel natively and one song after another on wasm (no threads). The script
 requires the two outputs to be identical and every line `equal`; exit 1 otherwise.
 
-- The sets: `diag`, `app` and `shipped` (164 songs, the built-in kit, no external input). With
+- The sets: `diag`, `app` and `shipped` (176 songs, the built-in kit, no external input). With
   `ORB_CD_ISO` set also `mod` and `modapp` (11 songs): the script recrypts the CD's four shipped
   mods into a temporary folder (`orb mod recrypt --iso`) first.
 - wasmtime: no install. The script downloads the pinned release (wasmtime 51.0.0, the asset of
@@ -646,10 +646,12 @@ app is in `docs/ui_spec.md` section 26, how it is put together in `docs/web.md` 
   the page under `/OpenRB-338/web/`. `--serve [PORT]` serves it under that same sub-path (a
   folder of links in `target/web-serve/`, `python3 -m http.server`, default port 8338).
 - **The collections** (task-174). `--index FILE` copies the collection index into the site as
-  `index.json`, which the page fetches for File > Open from Collection... and the mod collection
+  `index-v2.json` (named by its format version, `docs/web.md` section 8.5), which the page fetches for File > Open from Collection... and the mod collection
   (`docs/web.md` sections 8 and 9). Make it with `orb web-index --songs RB-SONGS/songs --mods
-  RB-MODS/mods --songs-commit SHA --mods-commit SHA -o index.json` (both commits pushed: the page
-  downloads the files from them). Without `--index` the page has no collections (the Mods menu
+  RB-MODS/mods --songs-commit SHA --mods-commit SHA -o index-v2.json --output-v1 index.json` (both
+  commits pushed: the page downloads the files from them). `--index-v1 FILE` also publishes the
+  format 1 file `--output-v1` writes as `index.json`, which the apps deployed before 2026-11-30
+  still fetch; it is removed by a later task. Without `--index` the page has no collections (the Mods menu
   is empty until a folder is picked, and Open from Collection... says the index is not available).
 - **The crates.** `crates/orb-web` is the page's module (a cdylib, empty off wasm32): it calls
   `orb_ui::web::start`. orb-ui builds for wasm32 with its feature `app` (eframe with its default
@@ -1356,8 +1358,9 @@ No framework, no build tool beyond `tools/build_site.py`.
   collection's current commit with `git ls-remote`; takes each collection's part from the cache
   or, on a miss, clones it (the next bullet); builds `orb`; runs `orb web-index --songs-part
   .../songs.part --mods-part .../mods.part --songs-commit SHA --mods-commit SHA` with the
-  commits that were asked, so `web/index.json` pins them; runs
-  `scripts/build-web.sh --index`; and passes `dist/web` to `tools/build_site.py --web`. A last
+  commits that were asked, so `web/index-v2.json` pins them (and `--output-v1` writes
+  `index.json`, format 1, kept for the old apps); runs `scripts/build-web.sh --index ...
+  --index-v1 ...`; and passes `dist/web` to `tools/build_site.py --web`. A last
   step fails the run when the site is 400 MiB (409,600 KiB) or more (the Pages limit is 1 GB). The web app is
   built from the commit the run is on (the tag for a published release, `main` for a run by
   hand) with the tag's version only when that commit is the tag's, else the build time.
@@ -1367,7 +1370,7 @@ No framework, no build tool beyond `tools/build_site.py`.
   FILE` (the song rows with their size, SHA-256 and facts, without `mod_variants`) and
   `--write-mods-part FILE` (the mod rows); `--songs-part` / `--mods-part` take them in place of
   `--songs` / `--mods`. The song-to-mod resolution (`mod_variants`) is made when the parts are
-  combined, so it is current when only one side came from the cache; `index.json` is byte for
+  combined, so it is current when only one side came from the cache; `index-v2.json` is byte for
   byte the full run's over the same commits (`tests/web_index.rs`, `parts_combine_to_the_full_index`).
   Two `actions/cache` steps (pinned by SHA) hold the parts, each under the key
   `web-index-songs-HASH-COMMIT` / `web-index-mods-HASH-COMMIT`: COMMIT is the collection's
@@ -1384,10 +1387,10 @@ No framework, no build tool beyond `tools/build_site.py`.
   caches), so after a quiet week the next run clones once again and fills the cache.
 - **Redeploying after a collection changes:** Actions > pages > Run workflow on `main` (leave
   `tag` empty for the latest release); the run clones the collection whose commit changed (the
-  other part comes from the cache) and writes a new `index.json`. The index is the only thing that changes with the collections, and the deployed
+  other part comes from the cache) and writes new `index-v2.json` and `index.json`. The index is the only thing that changes with the collections, and the deployed
   page keeps downloading from the commits its index pins until then.
 - **Size of the site (2026-11-27, a local run of the same steps):** 22.0 MiB (22,532 KiB) in all:
-  `web/` 20 MiB (`orb_web_bg.wasm` 18.2 MiB, `index.json` 905 KiB for 5804 songs and 326 mods
+  `web/` 20 MiB (`orb_web_bg.wasm` 18.2 MiB, `index.json` 905 KiB (now `index-v2.json`, with `index.json` of format 1 beside it) for 5804 songs and 326 mods
   at rb-songs 59a40e4 and rb-mods bfbd8c9, `orb_web.js` 169 KiB, `orb_worklet.wasm` 313 KiB), the
   landing page about 2 MiB. Cloning `rb-mods` (1.9 GiB with its `.git`) took 108 s locally and
   `rb-songs` 9 s; indexing 7.9 s, the two wasm builds 1 min 52 s with a warm cache.

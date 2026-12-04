@@ -7,6 +7,7 @@ status: To Do
 assignee:
   - '@agent-worker'
 created_date: '2026-11-19T10:30:00Z'
+updated_date: '2026-12-01T13:22:00Z'
 labels:
   - ui
 milestone: m-5
@@ -44,3 +45,9 @@ The user checks the dev app (`scripts/macos-dev-app.sh`) before the agent review
 - [ ] #4 No orb shortcut changes or is shadowed; the egui menus work as before; nothing changes on Windows, Linux or in the plugin
 - [ ] #5 cargo test, clippy -D warnings (also for a Linux/Windows target where possible) and nightly fmt pass; docs/ui_spec.md updated
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Dropped by the user, 2026-12-01: the Theme Viewer, the second native window this task was for, was removed by task-267, so the app has a single native window and the Window menu adds little. An implementation was tried (a macOS-only Window menu via objc2-app-kit, NSApp.setWindowsMenu) and discarded unmerged.
+<!-- SECTION:NOTES:END -->

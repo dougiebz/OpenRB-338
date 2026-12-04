@@ -827,7 +827,8 @@ fn the_plugin_usage_page_fits_the_smallest_window() {
 /// task-300: the plugin's Options menu has Output Routing...; its window shows the 26 boxes,
 /// labeled with the outputs' names, in three columns inside the smallest window the host may
 /// give (536 x 485); a box's tooltip is its output's VST3 bus index ("#7"), and a click on a box
-/// sets the plugin's routing.
+/// sets the plugin's routing. task-364: a Delay box under each device, indented, with its
+/// tooltip; unchecking it unchecks its device, checking the device checks it.
 #[test]
 fn options_output_routing_fits_the_smallest_window_and_sets_the_routing() {
     use orb_engine::frame::OutputRouting;
@@ -865,7 +866,15 @@ fn options_output_routing_fits_the_smallest_window_and_sets_the_routing() {
     let mix = column(&h, "To Mix-L/R");
     let tr808 = column(&h, "To 808");
     let tr909 = column(&h, "To 909");
-    assert_eq!(names(&mix), ["303-1", "303-2", "808", "909"]);
+    assert_eq!(
+        names(&mix),
+        [
+            "303-1", "Delay", "303-2", "Delay", "808", "Delay", "909", "Delay"
+        ]
+    );
+    for d in [1, 3, 5, 7] {
+        assert!(mix[d].1.left() > mix[d - 1].1.left() + 10.0, "indented");
+    }
     let want808: Vec<&str> = "BD SD LT MT HT RS CP CB OH CH CY".split(' ').collect();
     let want909: Vec<&str> = "BD SD LT MT HT RS CP CH OH CC RC".split(' ').collect();
     assert_eq!(names(&tr808), want808);
@@ -874,10 +883,20 @@ fn options_output_routing_fits_the_smallest_window_and_sets_the_routing() {
         h.texts.iter().all(|t| !t.starts_with('(')),
         "no numbers on the labels"
     );
-    // the tooltip: the VST3 bus index
+    // task-364: the header, the user's wording (the first line short enough not to wrap)
+    let header = orb_ui::routing_window::HEADER;
+    assert!(h.texts.iter().any(|t| t == header[0]), "{:?}", h.texts);
+    let all = h.texts.join(" ");
+    for w in header[2].split(' ') {
+        assert!(all.contains(w), "{w} of the header in {all}");
+    }
+    // the tooltip: the VST3 bus index; a Delay box's, where its echoes go
     let lt = tr808[2].1;
     let rc = tr909[10].1;
-    for (r, want) in [(lt, "#7"), (rc, "#26"), (mix[0].1, "#1")] {
+    let tip = |h: &mut Harness, r: Rect, want: &str| {
+        // away first, so that a tooltip shown before is gone
+        h.move_to(Pos2::new(5.0, 300.0));
+        h.frame(vec![]);
         h.move_to(r.center());
         for _ in 0..60 {
             h.frame(vec![]);
@@ -890,6 +909,14 @@ fn options_output_routing_fits_the_smallest_window_and_sets_the_routing() {
             "tooltip {want}: {:?}",
             h.texts
         );
+    };
+    for (r, want) in [
+        (lt, "#7"),
+        (rc, "#26"),
+        (mix[0].1, "#1"),
+        (mix[5].1, "Echoes routed to Mix-L/R"),
+    ] {
+        tip(&mut h, r, want);
     }
     assert_eq!(h.params.routing(), OutputRouting::default());
     // the 808's LT off, then on again; 303-2 off
@@ -898,7 +925,7 @@ fn options_output_routing_fits_the_smallest_window_and_sets_the_routing() {
     let mut want = OutputRouting::default();
     want.to_808[2] = false;
     assert_eq!(h.params.routing(), want);
-    h.click(mix[1].1.center());
+    h.click(mix[2].1.center());
     h.frame(vec![]);
     want.to_mix[1] = false;
     assert_eq!(h.params.routing(), want);
@@ -906,6 +933,28 @@ fn options_output_routing_fits_the_smallest_window_and_sets_the_routing() {
     h.frame(vec![]);
     want.to_808[2] = true;
     assert_eq!(h.params.routing(), want);
+    // task-364: the 909's Delay off takes the 909 out of the Mix; the 909 back in checks its
+    // Delay; the 303-2 (out) gets its Delay off and on again
+    h.click(mix[7].1.center());
+    h.frame(vec![]);
+    want.to_mix[3] = false;
+    want.delay_to_mix[3] = false;
+    assert_eq!(h.params.routing(), want);
+    h.click(mix[6].1.center());
+    h.frame(vec![]);
+    want.to_mix[3] = true;
+    want.delay_to_mix[3] = true;
+    assert_eq!(h.params.routing(), want);
+    h.click(mix[3].1.center());
+    h.frame(vec![]);
+    want.delay_to_mix[1] = false;
+    assert_eq!(h.params.routing(), want);
+    tip(&mut h, mix[3].1, "Echoes routed to 303-2");
+    h.click(mix[3].1.center());
+    h.frame(vec![]);
+    want.delay_to_mix[1] = true;
+    assert_eq!(h.params.routing(), want);
+    assert!(!want.to_mix[1]);
 }
 
 #[test]

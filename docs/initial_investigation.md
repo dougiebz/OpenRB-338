@@ -208,6 +208,12 @@ every block:   if (blk & 15) == 0: mixer_update()    // 0x10012C14; blk starts a
   runs on dist, PCF and comp, in that order (`song+0x1EC` list, 0x100130A4), routed or not. The
   meters: channel byte `T[lev]*peak` (127 above 1.0, else `trunc(x*127)`), then `peak *= 0.92`
   (`flt_10151F38`); master likewise.
+- [C] task-341: none of these reads is bounded. `PAN[lev][pan]` is read flat as
+  `PAN[lev*128 + pan]` (0x10012C9A `shl eax,7`, 0x10012C9D `add edx,eax`, 0x10012CA7), so a pan
+  of 128..255 reads the next level's row and a level of 128..255 reads past PAN into T; `T[lev]`
+  (0x10012CCD, 0x10012D1A), `T[send]` (0x10012CD4, 0x10012D00) and `T[master]` (0x100130DF) read
+  past T. orb clamps the four bytes to 127 at the lookup (task-340 A):
+  [OB-29](original_bugs.md).
 - [C] task-021: the update runs only from the block and once at the end of the song ctor
   (0x100119D4; the only other xref, 0x10012C10, is a fall-through). The ctor's update reads the
   mixer device's constructor values (`sub_10019CC0`, `sub_10019D50`): master 100, comp and PCF off,
@@ -224,6 +230,25 @@ every block:   if (blk & 15) == 0: mixer_update()    // 0x10012C14; blk starts a
 **Parameter-change latency [C]:**
 - Mixer, dist, comp and delay targets are recomputed only every 16 blocks (1024 samples), then smoothed.
 - PCF, 303 and drum parameters are read per block or per trigger.
+- [C] task-344, what a song-track event on a bar line misses. The mixer update runs at the top
+  of the block (`test eax, 0Fh` on the block counter `[edi+188h]` at 0x10013453, then
+  `call sub_10012C14`; `call sub_1001EF20` follows at 0x1001346A), before `sequencer_tick`
+  applies the block's events, so an event reaches the mixer's targets 1 to 16 blocks later;
+  the channel gains then move by `0.93/0.07` per block (0x100136B7, `dbl_10151F48` = 0.93,
+  `dbl_10151F50` = 0.07) and the send is taken as it is. Rendered at 120 BPM
+  (a 303 line, the new value against a render that had it from the start, within 3%): a level
+  112 to 97 or a pan 64 to 0 at "2.1" differs until 74 to 76 ms after the bar line, at "1.16+"
+  until 28 to 29 ms after it, at "1.16" not at all; a channel's dist switched on at "2.1", or
+  the compressor's amount on a channel, 6 ms; a 303 cutoff 20 to 100 (the cutoff smoother)
+  145 ms, 38 ms from "1.16". A 303's accent and decay are read at its note-on (0x10023CD4)
+  and act at once.
+- [C] task-344, a PCF wave change on a bar line can lose a hit: the block triggers only when
+  the step index `quotient % len` (`idiv ecx` at 0x10016811) differs from the stored one
+  `[esi+74h]` (`cmp edx, ebp` / `jnz` at 0x10016828; the trigger path at 0x10016845 stores the
+  index and reads the wave's step from `byte_100333F0[wave*32 + index]`), and a wave change
+  changes `len`, so the new wave's first step is skipped when its index equals the old wave's
+  last (rendered: wave 3, length 3, to wave 0 at "2.1" plays no hit on 2.1; written at
+  "1.16+" it does).
 
 ### Numerics rules (apply everywhere)
 
@@ -619,7 +644,7 @@ accIn = (1 - accEnvCoef)*accAmt
      accEnv = f32(accEnvCoef*accEnv + E*accIn)                  // rounded every 4 samples
      amp = amp*ampFb + gate*ampIn
      C = clamp(((E'-0.4)*em + cs) + accEnv*kA, 0, 1)
-     c0,c1,c2,c3 = FILT[(reso>>4)*1024 + trunc(C*1023f)]
+     c0,c1,c2,c3 = FILT[(reso>>4)*1024 + trunc(C*1023f)]   // reso>>4 unbounded: OB-29
      G = ((accEnv+1)*amp)*c2;  E = E'
      4×: ph += inc; if ph > 1: ph -= 2
          x = saw ? ph : (ph <= 0.0457763672f ? -0.549316406f : 0.549316406f)
@@ -692,6 +717,12 @@ block end: the four coefficients, ph, s, y1, y2, o as f32; E = f32(E1); amp = f3
 coefficients `f32(lo + (hi - lo)*frac)` from FILT rows `l` and `l + 1` (reso 127 gives
 `l = 6`, so `l + 1` stays in the table). Within a block only the output samples are stored as
 f32; every state runs in f64 until the block end.
+
+[C] task-341: the 2.0 rows `l` and `l + 1` (0x10023892..0x100238A0) and the Vintage row
+`reso >> 4` (0x1002401B `shr esi,4`, 0x100241E1) are not bounded: a resonance byte of 128..255
+reads rows 8..15, past FILT (run-time state). orb clamps the byte to 127 for these lookups only
+(task-340 A); its other uses (the accent, the 2.0 slope, the Vintage feedback) keep the byte:
+[OB-29](original_bugs.md).
 
 ### 6.4 Device state, sequencing and slots [C] (task-023)
 
@@ -979,6 +1010,12 @@ every product in f64 in this order, one f32 store, then the voice's `f32(gain * 
 - 808: `SD` sample slots i16[5] at 0x10034090 (1..5), SEQ808 u16[32] at 0x1003409C, `N` noise
   sample slots u16[4] at 0x100340DC (6..9), TONE8 f32[8] at 0x100340E4, DEC16 f32[16] at
   0x10034104.
+- [C] task-341: no drum table read is bounded. The 808's TONE8 (0x1002A171), DEC16 (0x1002A18A),
+  SD (0x1002A268) and T808 (0x1002A070, the tune byte unmasked), the 909's C8 (0x1002DBC8), DT
+  (0x1002D8E3, 0x1002DADD, 0x1002DC00), SD (0x1002DCCD) and T909 (0x1002DAFB, unmasked; DT
+  follows it) take a byte of 128..255 past their ends. orb clamps the byte to 127 at each lookup
+  (task-340 A): [OB-29](original_bugs.md). The 909 bass tune's sample slot `25 + tune/32`
+  (0x1002DB5E) reads slots 29..32 for 128..255, as orb does.
 - 909: `SD` sample slots i16[5] at 0x10034210 (4..8), SEQ909 u16[32] at 0x1003421C (values 0..2),
   `SDN` slots u16[4] at 0x1003425C (9, 10, 11, and an unused 0), C8 f32[8] at 0x10034264.
 - T808 (0x10027061..0x10027141): `s = pow(2, 1/192)`, `k = 256 / (1*s^64)` with s^64 by six
@@ -1431,7 +1468,7 @@ runs `N` idle blocks (a multiple of 16) between its activation and the export.
 | State | Effect on the export |
 |---|---|
 | 303 oscillator phase | [C] Free-running while idle (`+0xCA4`, not reset by note-on): depends on `N` and changes the waveform of every 303 note |
-| 303 filter (y1, y2, s), amp, E, accent env, cutoff smoother | Settle while idle towards fixed points driven by the 1e-6 offsets [G: convergence not proven] |
+| 303 filter (y1, y2, s), amp, E, accent env, cutoff smoother | Settle while idle towards fixed points driven by the 1e-6 offsets [G: convergence not proven]. [C] The cutoff smoother's point depends on its history: a dead band of 209 f32 fixed points, the one reached set by the cutoff it came from (task-308, `docs/export_state.md` §7.2, `docs/song_load.md` §14) |
 | Leftover sub-block buffer in `sub_100139E0` | [C] Refuted: always empty at export start in the app (`docs/export_state.md` §5) |
 | Mixer 16-block counter (starts at 10), effect counters | [C] With MME, a fixed phase (`10 + 16k`; effects 0 mod 16); with DirectSound (512-frame calls) it can be off by 8 |
 | Mixer and effect smoothed gains | [G] Settle to their targets while idle (expected from the smoothing, not proven) |

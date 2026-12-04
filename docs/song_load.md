@@ -309,43 +309,79 @@ third-party steps are rests that keep a note or a flag.
 
 The pattern flag 0 = shuffle off selects the unshuffled tick in the step function (0x100253D0).
 
-**The pattern length** [C] task-319, for the 303, the 808 and the 909 alike. The exe's header
-parse copies the shuffle flag and the length unchanged (303 `sub_434202`, 808 `sub_432E6E`, 909
-`sub_43363E`: two byte moves each), so a file's length 0..255 reaches the DLL. Each step function
-takes the position in the pattern as the unsigned `(t - base) mod (48*len)` by `div` (303
-0x10025423 in `sub_100253A0`, 808 0x10027713 in `sub_10027690`, 909 0x1002AB49 in
-`sub_1002AAC0`) and the step as that over 48 (`idiv`, kept `& 0xFFFF` by the 303 and the 909, `&
-0xFF` by the 808), so a pattern plays `len` steps of a 16th, 0..len-1. Nothing bounds the step:
-the step's bytes are read at `pattern + 2 + 6*step` (303, 0x1002557D..0x10025582) or `pattern + 2
-+ 12*step` (808 0x1002780F, 909 0x1002AC98). The patterns are 98 bytes apart in the 303 (`+0x3C +
-98p`) and 194 in the drums (808 `+0x50 + 194p`, 909 `+0x51 + 194p`), 2 header bytes and 16
-steps, so:
+**The pattern length** [C] task-319 and task-337, for the 303, the 808 and the 909 alike. The exe's
+header parse copies the shuffle flag and the length unchanged (303 `sub_434202`, 808 `sub_432E6E`,
+909 `sub_43363E`: two byte moves each), so a file's length 0..255 reaches the DLL. Each step
+function takes the position in the pattern as the unsigned `(t - base) mod (48*len)` by `div` (303
+0x10025423 in `sub_100253A0`, 808 0x10027713 in `sub_10027690`, 909 0x1002AB49 in `sub_1002AAC0`)
+and the step as that over 48 (`idiv`, kept `& 0xFFFF` by the 303 and the 909, `& 0xFF` by the 808),
+so a pattern plays `len` steps of a 16th, 0..len-1. Nothing bounds the step: the step's bytes are
+read at `pattern + 2 + 6*step` (303, 0x1002557D..0x10025582) or `pattern + 2 + 12*step` (808
+0x1002780F, 909 0x1002AC98). The patterns are 98 bytes apart in the 303 (`+0x3C + 98p`) and 194 in
+the drums (808 `+0x50 + 194p`, 909 `+0x51 + 194p`), 2 header bytes and 16 steps, so:
 
 - **A length of 0** makes the `div` divide by zero, a divide error, on every call of the step
-  function, before the bar line where a new pattern would be taken (303 0x1002553F, 808
-  0x100277CD, 909 0x1002AC4E): the device never leaves that pattern. The render call faults as
-  the PCF's does (OB-6), [G] with the same effect: that call and every later one end there, so
-  the export repeats a stale buffer from that point (OB-8). The divide comes before the enabled
-  check, so a disabled device's current pattern faults too. [OB-27](original_bugs.md).
-- **A length of 17..255** plays the steps after the 16th from the bytes after the pattern: step
-  16 is the next pattern's shuffle flag and length followed by its step 0 shifted by two bytes
-  (an 808 or 909 step 16 has AC, byte 0, = the next pattern's shuffle flag and the bass drum,
-  byte 1, = its length, so it hits the bass drum whenever that length is not 0; a 303 step 16
-  has the note = the flag and the slide = the length), and so on; past the last pattern (p = 31) the steps read the device's own state
-  live parameter block (303 `+0xC7C`, 808 `+0x1890`, 909 `+0x1891`: the enable flag, the
-  pending pattern, then the knobs) and, for long lengths, further into the object [G: what lies
-  there].
+  function, before anything is stored (task-337: the three functions only read before their
+  `div`) and before the bar line where a new pattern would be taken (303 0x1002553F, 808
+  0x100277CD, 909 0x1002AC4E): the device never leaves that pattern, unless a relocate (the loop
+  wrap, a locate) takes the pending one. The divide comes before the enabled check, so a
+  disabled device's current pattern faults too. The exception leaves the clock `sub_1001EF20` in
+  its step loop (0x1001F433..0x1001F473), after the position (0x1001EF69) and the track events
+  advanced but before the last tick is stored (0x1001F479), so the devices after the faulting
+  one in the song's order do not step, and every later block reaches the step loop again and
+  faults again. The render call faults as the PCF's does (OB-6): `SafeSoundCallback` catches it,
+  that call and every later one end there unwritten, and the export repeats its last written
+  chunk from that point (OB-8), or writes zeros when the fault comes from the start. [C]
+  task-337: rbhost's renders of `patlen0_303` and `patlen0_909` (a zero-length pattern taken at
+  bar 2) and `patlen0_808_off` (the 808 off, its A1 of length 0: all zeros) equal orb's.
   [OB-27](original_bugs.md).
-- **orb** differs on both (`tb303.rs`, `tr808.rs`, `tr909.rs` `step`): a length of 0 skips the
-  step function's whole call (the device stays silent and on that pattern; the rest of the song
-  plays), and a step past the 16th reads zeros: on a drum no hit; on the 303 rest = 0, so it
-  plays note 0 (a C) with the gate open, no accent and no slide (`note_on`). The follow-up is
-  task-337.
-- **The songs.** No corpus song has a pattern length of 0 or above 16. In the user's third-party
-  collection (6493 files) only `rebirth.km.ru/dimych/love_sees_no_colour.rbs` has one: 909 D2
-  and D3, length 32, which neither the device data nor any track event selects (its 909 plays
-  A1..A7 and D8). Its render equals rbhost's (sha256 e9025b0a...), which shows only that an
-  unplayed pattern does not matter; no song checks either case against the original.
+- **A length of 17..255** plays the steps after the 16th from the bytes after the pattern: step 16
+  is the next pattern's shuffle flag and length followed by its step 0 shifted by two bytes (an 808
+  or 909 step 16 has AC, byte 0, = the next pattern's shuffle flag and the bass drum, byte 1, = its
+  length, so it hits the bass drum whenever that length is not 0; a 303 step 16 has the note = the
+  flag and the slide = the length), and so on; past the last pattern (p = 31) the steps read the
+  device's live parameter block (303 `+0xC7C`, 12 bytes; 808 `+0x1890`, 32 bytes; 909 `+0x1891`, 33
+  bytes: the enable flag, the pending pattern, the knobs in the DLL's order, the last step, two
+  unused bytes) and then the rest of the object: first the panel's changed flags (303 `+0xC88 +
+  ctrl`, 808 `+0x18B0 + ctrl`, 909 `+0x18B2 + ctrl`, set by every controller store), then the
+  device's run-time state [G: its bytes]. The 808 stores the last step (`+0x18AD`, 0x10027787)
+  before it reads the step and the 909 too (`+0x18AF`, 0x1002ABC5), the 303 after its note-on
+  (`+0xC85`, 0x10025592); the 808 reads its 12 bytes one at a time with the triggers between them
+  (0x1002784E..0x1002786B) [G: the triggers store nothing in those bytes; the renders below agree].
+  [C] task-337: rbhost's renders of `patlen20_303`, `patlen20_808`, `patlen20_909` (A1 of length 20
+  over A2's known steps), `patlen255_303` (2 bars), `patlen255_808`, `patlen255_909` (4 bars, A2..A4
+  read with their headers) and `patlen_live_303` (D8 of length 17), `patlen_live_808` and
+  `patlen_live_909` (D8 of length 18: steps 16 and 17 read the live block's bytes 0..23) equal
+  orb's. [OB-27](original_bugs.md).
+- **orb** (`tb303.rs`, `tr808.rs`, `tr909.rs` `step` and `object_byte`, task-337) models both: a
+  length of 0 is `frame::Fault::PatternZeroLength` (the device's `step` returns
+  `frame::ZeroLength` with nothing changed, `Devices::step_all` ends the step loop there,
+  `Sequencer::tick` returns before the last tick is stored, and `Frame::block` ends the block
+  as for the PCF's fault; `Engine::fault` records it and `orb render` warns). The real-time
+  player (`orb-player`) outputs silence for a faulting call where the export repeats its last
+  written chunk (OB-8): after a fault in the middle of the loop the two differ (a player-side
+  deviation; the export equals the original). A step's bytes,
+  and the header of the current pattern, are read from the 32 patterns, then the live block
+  (orb's `live`, laid out as the DLL's), then zeros. The zeros are a deviation [G] (task-339,
+  the user's decision of 2026-11-30, option A): past the live block the original reads the
+  changed flags and its run-time state, which orb does not hold, so a step that reaches past
+  the live block (pattern 31's steps from 18 on, on all three; a long length on the last few
+  patterns) can differ.
+- **The songs.** No corpus song but the 12 `patlen*` diag songs above has a pattern length of 0
+  or above 16. In the user's third-party collection (6493 files) only
+  `rebirth.km.ru/dimych/love_sees_no_colour.rbs` has one: 909 D2 and D3, length 32, which
+  neither the device data nor any track event selects (its 909 plays A1..A7 and D8). Its render
+  equals rbhost's (sha256 e9025b0a...).
+
+**The pattern number** [C] task-341, for the 303, the 808 and the 909 alike. The header parse
+copies the device's pattern byte unchanged, and the step function reads the current pattern's
+header at `+0x3C + 98p` (303, 0x100253BA `mov bl,[ebp+0C94h]`), `+0x50 + 194p` (808, 0x100276AA)
+or `+0x51 + 194p` (909, 0x1002AADA) with no bound, so a pattern number of 32..255 reads past the
+32 patterns as a long length does: pattern 32's header is the live block's enable flag and
+pending pattern (a length of 32, its steps the rest of the live block and what follows), and
+from 33 on the header lies past the live block. orb reads it through `object_byte` (`header`),
+so 33..255 read zeros, a length of 0 and so the divide error above (task-339 A, the same
+deviation [G]). [OB-29](original_bugs.md).
 
 ### 4.7 TR-808, `3/56`, 6240 bytes
 
@@ -830,6 +866,11 @@ A switch byte out of 0..1 is not clamped either: the DLL plays the 303's wavefor
 mode and the 808's selectors as `!= 0` and the PCF's mode as `== 1`, and the panel draws the byte
 as its frame index (docs/ui_spec.md section 2, "A value out of 0..1"; OB-23 in
 docs/original_bugs.md). RB-AM.rbm's demo song holds a 303 #2 waveform of 127 (task-156).
+
+A knob byte of 128..255 is not clamped by the DLL either: the 303 resonance, the 808 and 909
+tone, decay, attack, snare and tom tune and the mixer's level, pan, send and master index their
+tables past the end (OB-29 in docs/original_bugs.md, with the addresses). orb clamps those bytes
+to 127 at the lookup (task-340 A, task-341), as for the delay and distortion below.
 
 [C] task-159: the DLL's data-block handlers copy the parameter bytes into the pattern-mode copy
 with plain byte moves (`mov al,[edx+i]` / `mov [ecx+i],al`, no compare): the 303's 12 bytes
@@ -1316,18 +1357,44 @@ Initialize Loop on `init_loop.rbs` equals orb's render of the saved file at `--i
 the same song in a fresh session, made with the committed `tests/songs/edit_init/export.sh`, at
 `--idle-blocks 6016` with about 9 s from the open to the export [C: the match, measured with
 `fit.sh`, README of that folder]: 9 s x 44100 / 64 is about 6200 blocks, so N follows the idle
-time as the explanation below assumes. **Open (task-308):** six other exports match orb's render
-of the saved file at no idle count N searched (steps of 16): in fresh sessions (one start of
-ReBirth per export), Initialize Song on `init_loop.rbs` and both commands on `init_zero.rbs`,
-N 0..30000; in the first session (several songs opened in one ReBirth), the same three, N
-0..60000. Each first differs at frame 66, the loop's first 303 sample, and in each the command
-changed the live 303 tune at the position (66 to 70), while in the matching one it did not.
-[G] The cause: the 303's oscillator phase runs free while idle
-(`docs/initial_investigation.md`, the idle blocks) with an increment that depends on the tune,
-so it depends on the time before and after the command, which a render of the saved file with
-one idle count cannot reproduce. So the tracks are shown equal (node for node, 4 of 4) and two
-exports of Initialize Loop on `init_loop.rbs` equal (two sessions); the six exports after a
-command that changes the live values are not shown equal.
+time, as for a song that was just opened.
+
+**The other six exports (task-308) [C].** Six other exports equal orb's render of the saved file
+at no idle count N (searched in steps of 16: fresh sessions N 0..30000, the first session N
+0..60000): Initialize Song on `init_loop.rbs` and both commands on `init_zero.rbs`, each in a
+fresh session (one start of ReBirth per export) and in the first session (several songs opened
+in one ReBirth). They differ from the loop's first 303 note on (frame 66), and in each the
+command changed the 303-1's live values at the position (its cutoff 65 to the pattern copy's 33,
+its Tune 66 to 70), while in the matching export it changed nothing (that loop starts at bar 3,
+so the chase at position 0 found the old values). All eight exports equal, byte for byte, orb
+running the command live: the original song loaded and activated, N1 idle blocks, the command
+(`Engine::init_song` / `init_loop`), then the export after N2 more idle blocks
+(`orb_engine::frame::export::export`), with N1 = 2064 (about 3 s) and the N2 of the table in
+`tests/songs/edit_init/README.md` (`crates/orb-engine/tests/edit_init.rs`,
+`the_exports_are_the_command_made_live`, against each WAV's SHA-256). The split hardly matters:
+for the fresh Initialize Song on `init_zero.rbs` (total 7408) every N1 of 32..4096 gives the same
+export; N1 0 or 16, or an N2 below about 1500 blocks, do not.
+
+The cause is the 303's **cutoff smoother** `+0xCC0`/`+0xCC4`, not its oscillator phase. The
+2.0 sound computes it once a block (0x100248E7..0x10024965): `cs = (flt_10124710*cs1 +
+cut*flt_10124714) - flt_1012470C*cs2`, the old `cs1` moved to `cs2` (0x1002495F) and the new
+one stored as f32 (`fstp dword [ebp+0CC0h]` at 0x10024965). With that rounding every block the
+recursion stops wherever `cs1 = cs2` is a fixed point, and around each target there is a dead
+band of them: 209 consecutive f32 values, about 6.2e-6 either side of the exact target (cutoff
+33: 0.53534067..0.53535306, exact 0.535346874; cutoff 65: 0.60841054..0.60842294). Which one it
+stops at depends on where it came from. A load of the saved file starts it at 0.5 (the ctor)
+with the new cutoff, and it stops at 0.5353414; the original's song idled at the old cutoff
+(settled at 0.6084222), then the command's chase set the new one and it fell to 0.53535235 [C:
+orb's 303 state after both runs, every other field equal (phase, filter, amp, coefficients,
+pitch); the exports above]. The smoother feeds the cutoff of the first note's filter, so the
+export differs from the loop's first 303 note on. A render of the saved file at one idle count
+cannot model that history. Once settled, the smoother no longer depends on when the change
+came, so the export depends on the total idle time only, as for a song that was just opened.
+
+[G, refuted] The explanation of task-306 was the oscillator phase `+0xCA4` running at a
+Tune-dependent rate while idle. Tune does not reach the idle increment: the phase steps by
+`PITCH[+0xCB4 >> 4]` (0x1002499E), the glided pitch, 0 before any note; Tune enters only the
+note-on's target `+0xCB0` (0x10023EBF). The phases of both runs above are equal.
 
 **orb.** `Engine::init_song` and `Engine::init_loop` (`crates/orb-engine/src/frame/mod.rs`),
 `Sequencer::clear_tracks`, `clear_range` and `refresh`, `Track::remove_range` and `insert_state`
@@ -1363,7 +1430,9 @@ the load once, for `orb info` and a window without a player.
 ## 15. The song as JSON: `orb to-json` / `orb from-json` (task-319)
 
 The user-facing guide is `docs/song_json.md`. `orb help song-json` prints it: the binary embeds it
-with `include_str!`, and the guide names no repository path. The developer side follows.
+with `include_str!`, and the guide names no repository path. Its companion `docs/composing.md`
+(`orb help composing`, task-344) is the craft of writing a song in the format; its examples are
+tested (`crates/orb-cli/tests/songjson.rs`). The developer side follows.
 
 **Code.**
 - `crates/rbs/src/json.rs` writes and reads both documents and their shared pattern object:

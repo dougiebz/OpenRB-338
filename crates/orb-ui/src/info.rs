@@ -65,11 +65,16 @@ pub struct SongInfo {
     pub bpm: f64,
     pub song_mode: bool,
     pub looping: bool,
+    /// The loop as song positions and its length ([`SongFacts::loop_start_pos`],
+    /// [`SongFacts::loop_end_pos`], [`SongFacts::loop_bars`]).
+    pub loop_start: String,
+    pub loop_end: String,
+    pub loop_bars: u32,
     pub shuffle: u8,
     pub vintage: bool,
-    /// The 1-based bar of the song's last track event, `None` for a song with none
-    /// ([`SongFacts::last_event_bar`]).
-    pub last_event_bar: Option<u32>,
+    /// The song position of the last track event ("87.4"), `None` for a song with none
+    /// ([`SongFacts::last_event`]).
+    pub last_event: Option<String>,
 }
 
 impl SongInfo {
@@ -91,7 +96,9 @@ impl SongInfo {
             f.last_event_tick = last_tick(tracks.iter().flatten().map(|e| e.tick as u32));
         }
         let format = f.format();
-        let last_event_bar = f.last_event_bar();
+        let last_event = f.last_event();
+        let (loop_start, loop_end, loop_bars) =
+            (f.loop_start_pos(), f.loop_end_pos(), f.loop_bars());
         let mod_state = match &doc.kit {
             Kit::Mod(_) => ModState::Loaded,
             Kit::Standard if doc.mod_name == STANDARD => ModState::Standard,
@@ -118,18 +125,29 @@ impl SongInfo {
             bpm: f.bpm,
             song_mode: f.song_mode,
             looping: f.looping,
+            loop_start,
+            loop_end,
+            loop_bars,
             shuffle: f.shuffle,
             vintage: f.vintage,
-            last_event_bar,
+            last_event,
         }
     }
 
-    /// The text of the "Last event" row: `bar N` or `none`.
+    /// The text of the "Loop" row, as `orb info` prints it: "on, 1.1 to 89.1 (88 bars)".
+    pub fn loop_text(&self) -> String {
+        format!(
+            "{}, {} to {} ({} bars)",
+            if self.looping { "on" } else { "off" },
+            self.loop_start,
+            self.loop_end,
+            self.loop_bars
+        )
+    }
+
+    /// The text of the "Last event" row: the song position ("87.4") or `none`.
     pub fn last_event_text(&self) -> String {
-        match self.last_event_bar {
-            Some(b) => format!("bar {b}"),
-            None => "none".into(),
-        }
+        self.last_event.clone().unwrap_or_else(|| "none".into())
     }
 }
 
@@ -475,7 +493,7 @@ impl App {
                 row(ui, "Format", &info.format);
                 row(ui, "Tempo", &format!("{:.3} BPM", info.bpm));
                 row(ui, "Mode", if info.song_mode { "song" } else { "pattern" });
-                row(ui, "Loop", if info.looping { "on" } else { "off" });
+                row(ui, "Loop", &info.loop_text());
                 row(ui, "Shuffle", &info.shuffle.to_string());
                 row(
                     ui,
@@ -534,12 +552,27 @@ mod tests {
     }
 
     #[test]
+    fn loop_row_from_the_facts() {
+        let mut d = doc();
+        d.source.glob.loop_on = 1;
+        d.source.glob.loop_start = 768;
+        d.source.glob.loop_end = 768 * 9;
+        let i = SongInfo::of(&d, None);
+        assert_eq!(i.loop_text(), "on, 2.1 to 10.1 (8 bars)");
+        d.source.glob.loop_on = 0;
+        assert_eq!(
+            SongInfo::of(&d, None).loop_text(),
+            "off, 2.1 to 10.1 (8 bars)"
+        );
+    }
+
+    #[test]
     fn last_event_row_from_the_facts() {
         // no events: none
         let i = SongInfo::of(&doc(), None);
-        assert_eq!(i.last_event_bar, None);
+        assert_eq!(i.last_event, None);
         assert_eq!(i.last_event_text(), "none");
-        // 4.x: a position is in 32nd notes (32 a bar): bar 3 starts at 64
+        // 4.x: a position is in 32nd notes (32 a bar): bar 3 starts at 64, 70 is 3.4
         let mut d = doc();
         d.source.tracks[0].events.push(rbs::Event {
             pos: 70,
@@ -547,16 +580,16 @@ mod tests {
             value: 2,
         });
         let i = SongInfo::of(&d, None);
-        assert_eq!(i.last_event_bar, Some(3));
-        assert_eq!(i.last_event_text(), "bar 3");
+        assert_eq!(i.last_event.as_deref(), Some("3.4"));
+        assert_eq!(i.last_event_text(), "3.4");
         // 1.x: the row is the facts' own, whatever the (empty) `rbs` source says
         let mut f = SongFacts::of_source(&d.source);
         f.rb1x = true;
         f.last_event_tick = Some(768 * 9 + 5);
         d.facts_1x = Some(f);
         let i = SongInfo::of(&d, None);
-        assert_eq!(i.last_event_bar, Some(10));
-        assert_eq!(i.last_event_text(), "bar 10");
+        assert_eq!(i.last_event.as_deref(), Some("10.1"));
+        assert_eq!(i.last_event_text(), "10.1");
     }
 
     #[test]

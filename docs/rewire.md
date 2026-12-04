@@ -120,8 +120,11 @@ refilled. The four mixer channels use the pointers `&arr[2]`, `&arr[3]`, `&arr[4
 - **Inserts.** The distortion, the PCF and the compressor routed to the channel run in place on
   that buffer (0x100135AF..0x100135F1), so a channel's ReWire buffer is after its inserts.
 - **Meter.** The channel's peak takes `|bus[i]|` (0x100135FA), the bus before level and pan.
-- **Delay send.** `send[j] = f32(bus[j]*sendGain + send[j])` (0x1001364A..0x1001369A) runs in both
-  cases. The send gain is `T[lev]*T[send] + 1e-6` (or the Vintage pan form), with `lev = on ? level
+- **Delay send.** `send[j] = f32(bus[j]*sendGain + send[j])` (0x1001364A..0x1001369D) runs in both
+  cases. The gain is loaded at 0x10013634 (`+0xB4`), then `jmp` 0x10013648 enters the loop at
+  0x10013650 (`fld [edx]; fmul st, st(1); fadd [eax]`, four samples a pass); 0x1001364A is the
+  back edge's target (`jnz` 0x10013698), which stores the previous pass's last two sums, and
+  0x1001369A/0x1001369D store the last pass's (checked in the disassembly for task-364). The send gain is `T[lev]*T[send] + 1e-6` (or the Vintage pan form), with `lev = on ? level
   : 0`, so a channel on its ReWire output still feeds the delay, scaled by its level fader and on
   switch.
 - **Level, pan, master.** `mov eax, offset unk_1010012C` (0x100136A2), `cmp eax, ebp` (0x100136AB,
@@ -238,3 +241,9 @@ bus as an enabled instrument channel does, with one output per instrument instea
 groups (808: BD, SD, LT, MT, HT, RS, CP, CB, OH, CH, CY; 909: BD, SD, LT, MT, HT, RS, CP, CH, OH,
 CC, RC), 22 more stereo buses after the four. With every box checked the buses stay copies and the
 Mix is unchanged. `docs/plugin.md` section 13.1.
+
+**task-364 (the user's design of 2026-12-03).** Beyond ReWire: a Delay box under each device
+sends the device's echoes to its own output instead of Mix-L/R, through an echo line of its own
+with the shared delay's settings (ReWire has no such path: the send at 0x1001364A always feeds
+the one delay, whose return at 0x10013844 reaches the master buses only). `docs/plugin.md`
+section 13.1, "The Delay boxes".

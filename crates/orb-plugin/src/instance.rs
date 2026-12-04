@@ -636,7 +636,9 @@ impl Main {
     /// A new player for an activation, its engine built from the document and `values`: the
     /// callback half, with the song queued (it becomes current at the first block).
     pub fn activate(&mut self, values: &[i32; COUNT]) -> Audio {
-        let (mut player, audio) = Player::with_call_frames(tables(), None, BLOCK);
+        // the per-channel echo lines of the Delay boxes (task-364), allocated here
+        let process = orb_engine::process::ProcessState::with_echo_lines();
+        let (mut player, audio) = Player::with_process(tables(), None, BLOCK, process);
         let e = self.build_doc(&player, values);
         assert!(player.send(Command::Load(e)).is_ok(), "an empty queue");
         self.player = Some(player);
@@ -714,9 +716,13 @@ pub enum HostParam {
 
 impl HostParam {
     fn new(s: &Spec) -> HostParam {
+        Self::named(s, params::name(s.target))
+    }
+
+    /// The parameter of `s` with the host name `name` (the effect plugins', task-351).
+    pub(crate) fn named(s: &Spec, name: String) -> HostParam {
         let spec = *s;
         let parse_spec = *s;
-        let name = params::name(s.target);
         if s.continuous() {
             HostParam::Continuous(
                 FloatParam::new(

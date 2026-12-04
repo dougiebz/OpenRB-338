@@ -222,6 +222,11 @@ pub enum Command {
     Record(bool),
     /// Song msg 35 `{3,v}`.
     LoopOn(bool),
+    /// While on, the song stops at the loop end instead of wrapping to the loop start, and
+    /// [`Snapshot::loop_ends`] counts it ([`Engine::set_stop_at_loop_end`]); the player's own
+    /// flag, kept for every song it makes current. The web page's radio mode (task-347); not a
+    /// message of the original's.
+    StopAtLoopEnd(bool),
     /// Song msg 35 `{12,v}`, ticks.
     LoopStart(u32),
     /// Song msg 35 `{16,v}`, ticks.
@@ -311,6 +316,16 @@ pub enum Command {
     },
     /// Make a song built by [`Player::build`] current (top-level msg 53).
     Load(Box<Engine>),
+    /// The waiting song (task-354, the web page's radio mode; not a message of the
+    /// original's): a song built by [`Player::build`] that the player starts by itself at the
+    /// next loop end [`Command::StopAtLoopEnd`] stops the current song at, as [`Command::Load`]
+    /// and [`Command::Play`] would start it right after that end, with no command in between
+    /// ([`Snapshot::next_started`] then says `id`). It replaces a waiting song (which goes
+    /// back through the garbage queue); [`Command::NextClear`] and
+    /// [`Command::StopAtLoopEnd`]`(false)` drop it. Commands do not address it.
+    Next { id: u32, song: Box<Engine> },
+    /// Drops the waiting song ([`Command::Next`]), if any.
+    NextClear,
     /// Song msg 19 `{u16 mod}`, the Mods menu's mod change (`sub_426FB3` → `sub_4259FF`;
     /// [`Engine::set_samples`]). Built by [`Player::set_mod`]; the box goes back through the
     /// garbage queue with what the change let go of.
@@ -446,6 +461,17 @@ pub struct Snapshot {
     pub loop_on: bool,
     pub loop_start: u32,
     pub loop_end: u32,
+    /// [`Command::StopAtLoopEnd`] is on.
+    pub stop_at_loop_end: bool,
+    /// The loop ends the current song was stopped at while [`Snapshot::stop_at_loop_end`] was
+    /// on (0 for a new song).
+    pub loop_ends: u32,
+    /// A waiting song ([`Command::Next`]) is queued.
+    pub next_waiting: bool,
+    /// The id of the waiting song the player started last ([`Command::Next`]); 0 before any.
+    pub next_started: u32,
+    /// The generation that song got when it started (its [`Tracks::generation`]).
+    pub next_generation: u32,
     /// BPM*1000.
     pub tempo: u32,
     pub shuffle: u8,
@@ -562,6 +588,17 @@ pub struct Audio {
     midi_in: u64,
     /// [`Snapshot::section_midi_in`].
     section_midi_in: [u64; 4],
+    /// [`Command::StopAtLoopEnd`].
+    stop_at_loop_end: bool,
+    /// The waiting song and its id ([`Command::Next`]).
+    next: Option<(u32, Box<Engine>)>,
+    /// [`Snapshot::next_started`].
+    next_started: u32,
+    /// [`Snapshot::next_generation`].
+    next_generation: u32,
+    /// The current song stopped at its loop end in this generation and the waiting song is
+    /// still to start: it starts at the end of a call that has room in the garbage queue.
+    next_due: Option<u32>,
     /// A copy of the snapshot last published, for the callback's owner.
     last: Snapshot,
 }
@@ -581,8 +618,18 @@ impl Player {
         samples: Option<Arc<SampleSet>>,
         call_frames: usize,
     ) -> (Player, Audio) {
+        Self::with_process(tables, samples, call_frames, ProcessState::new())
+    }
+
+    /// [`Player::with_call_frames`] on the process globals `process`, a fresh handle (the
+    /// plugin's has the per-channel echo lines, task-364, [`ProcessState::with_echo_lines`]).
+    pub fn with_process(
+        tables: Arc<Tables>,
+        samples: Option<Arc<SampleSet>>,
+        call_frames: usize,
+        process: ProcessState,
+    ) -> (Player, Audio) {
         let call_frames = call_frames.max(1);
-        let process = ProcessState::new();
         let current = Box::new(Engine::new(
             tables.clone(),
             Devices::implemented_with(samples, process.clone()),
@@ -614,6 +661,11 @@ impl Player {
             host_sync: false,
             midi_in: 0,
             section_midi_in: [0; 4],
+            stop_at_loop_end: false,
+            next: None,
+            next_started: 0,
+            next_generation: 0,
+            next_due: None,
             last: Snapshot::default(),
         };
         audio.publish();
@@ -704,7 +756,7 @@ impl Player {
         {
             return Err(c);
         }
-        if let Command::Load(e) = &c {
+        if let Command::Load(e) | Command::Next { song: e, .. } = &c {
             assert!(
                 e.process_state().same(&self.process),
                 "a song for this player is built by Player::build"
@@ -805,15 +857,17 @@ impl Audio {
     /// - [`Command::Play`] while a song is pending switches to it and lets go of the current song:
     ///   one slot;
     /// - a command that carries a box ([`Command::DeviceData`], [`Command::Pattern`],
-    ///   [`Command::Mod`], [`Command::Preview`], [`Command::Load`]) lets go of at most
-    ///   [`GARBAGE_PER_COMMAND`]; it takes that many free slots, and one more while a song is
-    ///   pending, kept for that song's Play.
+    ///   [`Command::Mod`], [`Command::Preview`], [`Command::Load`], [`Command::Next`]) lets go of
+    ///   at most [`GARBAGE_PER_COMMAND`]; it takes that many free slots, and one more while a song
+    ///   is pending, kept for that song's Play.
     ///
     /// So while a song is pending one slot is always free: a load that makes a song pending
     /// (the current one plays, none was pending) lets go of nothing, a box command applied
     /// while one is pending lets go of at most [`GARBAGE_PER_COMMAND`] of the
     /// `GARBAGE_PER_COMMAND + 1` free slots it took, and only `Play` ends the wait. Every
-    /// command that carries no box, `Play` included, fits whatever the UI side has collected.
+    /// command that carries no box, `Play` included, fits whatever the UI side has collected,
+    /// except the two that drop a waiting song ([`Command::NextClear`],
+    /// [`Command::StopAtLoopEnd`]`(false)`), which take a slot for it.
     pub fn room_for(&self, c: &Command) -> bool {
         let pending = self.pending.is_some() as usize;
         let need = match c {
@@ -825,7 +879,13 @@ impl Audio {
             | Command::InitSong(_)
             | Command::InitLoop(_)
             | Command::UndoInit
-            | Command::Load(_) => GARBAGE_PER_COMMAND + pending,
+            | Command::Load(_)
+            | Command::Next { .. } => GARBAGE_PER_COMMAND + pending,
+            // they drop the waiting song, if there is one (and keep the slot of a pending song's
+            // Play); without one they let go of nothing
+            Command::NextClear | Command::StopAtLoopEnd(false) if self.next.is_some() => {
+                1 + pending
+            }
             _ => 0,
         };
         self.garbage.slots() >= need
@@ -847,6 +907,8 @@ impl Audio {
         let faults = self.faults();
         // the routing is the player's, so a song loaded or switched to keeps it
         self.current.frame.routing = self.routing;
+        self.current.set_stop_at_loop_end(self.stop_at_loop_end);
+        let ends = self.current.frame.seq.loop_ends;
         match &mut self.taps {
             None => self.current.render(&mut self.buf[..], self.call_frames),
             Some(t) => self
@@ -869,10 +931,48 @@ impl Audio {
                 self.preview_on = false;
             }
         }
+        // the loop end stopped the song in this call: the waiting song starts after it
+        if self.current.frame.seq.loop_ends != ends && !self.current.playing() {
+            self.next_due = Some(self.generation);
+        }
+        self.start_next();
         self.pos = 0;
         self.frames += self.call_frames as u64;
         self.publish();
         &self.buf
+    }
+
+    /// The waiting song ([`Command::Next`]) starts once the current song stopped at its loop
+    /// end, at the end of that call (task-354): what msg 53 does with a stopped current song
+    /// ([`Audio::activate`]: slot 6 on it, the new song current), then the play body
+    /// (`Command::Play`), so the next call renders the new song from its start, as a Load and a
+    /// Play queued right after the end would. A Play of the stopped song, or another song made
+    /// current, cancels it. It lets go of one box, the stopped song, and needs a free slot of
+    /// the garbage queue for it. The page's commands always leave one (its loads send a Stop
+    /// before the Load, and each box command takes one more slot than the box it lets go of);
+    /// other orders can in principle use the last slot while the UI side collects nothing (a
+    /// Load while a song plays, then that song's Play, which lets go of the old song into the
+    /// slot kept for it). The check is a safety net for those: the start then waits for a
+    /// later call rather than drop a box in the callback.
+    fn start_next(&mut self) {
+        let Some(g) = self.next_due else { return };
+        if g != self.generation || self.current.playing() || self.next.is_none() {
+            self.next_due = None;
+            return;
+        }
+        if self.garbage.slots() < 1 {
+            return;
+        }
+        self.next_due = None;
+        let Some((id, mut new)) = self.next.take() else {
+            return;
+        };
+        self.current.frame.devices.silence_all();
+        // as `Command::Play` on a current song that is stopped
+        new.play();
+        self.make_current(new);
+        self.next_started = id;
+        self.next_generation = self.generation;
     }
 
     fn faults(&self) -> u64 {
@@ -937,6 +1037,12 @@ impl Audio {
             Command::ReleaseHolds => self.target().release_holds(),
             Command::Record(on) => self.target().set_record(on as u8),
             Command::LoopOn(on) => self.target().set_loop_on(on as u8),
+            Command::StopAtLoopEnd(on) => {
+                self.stop_at_loop_end = on;
+                if !on && let Some((_, old)) = self.next.take() {
+                    self.throw(Garbage::Engine(old));
+                }
+            }
             Command::LoopStart(t) => self.target().set_loop_start(t),
             Command::LoopEnd(t) => self.target().set_loop_end(t),
             Command::Tempo(t) => self.target().set_tempo(t),
@@ -1030,6 +1136,16 @@ impl Audio {
                 self.loads += 1;
                 self.activate(new);
             }
+            Command::Next { id, song } => {
+                if let Some((_, old)) = self.next.replace((id, song)) {
+                    self.throw(Garbage::Engine(old));
+                }
+            }
+            Command::NextClear => {
+                if let Some((_, old)) = self.next.take() {
+                    self.throw(Garbage::Engine(old));
+                }
+            }
             Command::Mod(mut m) => {
                 let ModSwap { samples, retired } = &mut *m;
                 self.target().set_samples(samples, retired);
@@ -1095,6 +1211,11 @@ impl Audio {
         s.loop_on = g.loop_on != 0;
         s.loop_start = g.loop_start;
         s.loop_end = g.loop_end;
+        s.stop_at_loop_end = self.stop_at_loop_end;
+        s.loop_ends = f.seq.loop_ends;
+        s.next_waiting = self.next.is_some();
+        s.next_started = self.next_started;
+        s.next_generation = self.next_generation;
         s.tempo = g.tempo;
         s.shuffle = g.shuffle;
         s.vintage = f.vintage;
@@ -1213,7 +1334,8 @@ impl Audio {
     /// The per-channel taps of the last engine call ([`Audio::enable_taps`]): frame i of
     /// channel c (0 303-1, 1 303-2, 2 808, 3 909) is `[TAP_WIDTH * i + c]`, the channel's mono
     /// bus after its inserts and before its level, pan and on switch, f32 (full scale 1.0, not
-    /// clamped); from `TAP_808` the drum machines' own outputs (task-300,
+    /// clamped); from `TAP_808` the drum machines' own outputs (task-300), from `TAP_ECHO`
+    /// the echoes of the channels whose Delay box is unchecked (task-364,
     /// [`orb_engine::frame::Taps`]). Zero for a faulting call. `None` while not enabled. The
     /// preview player is not in them.
     pub fn taps(&self) -> Option<&[f32]> {

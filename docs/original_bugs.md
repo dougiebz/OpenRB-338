@@ -254,12 +254,17 @@ status is a judgment call.
 - **Where.** `sub_427988`: `new(0x2000)` result stored at 0x427C2F; `sub_4280D5`: callback at
   0x4281C3, then a virtual call (vtable slot 3 of `[ebp+8]`, the writer [G]: the object is not
   identified) at 0x4281F2; a chunk is at most 0x800 frames (`cmp ..., 800h` at 0x428186).
-- **Trigger.** Any render call that returns without writing: today only OB-6.
+- **Trigger.** Any render call that returns without writing: OB-6 and OB-27 (a step
+  function's pattern of length 0).
 - **Effect.** A fault after the first chunk repeats the last good chunk; a fault from the start
   writes the initial buffer (zeros, observed).
-- **Corpus.** `pcf_lp_wave127`, `pcf_bp_wave127` (a fault from the start: zeros).
+- **Corpus.** `pcf_lp_wave127`, `pcf_bp_wave127`, `patlen0_808_off` (a fault from the start:
+  zeros); `patlen0_303`, `patlen0_909` (a fault at bar 2: the last good chunk repeats; rbhost
+  reuses one buffer as the exe does, task-337).
 - **orb.** The export shares one zeroed buffer (`frame/export.rs`), as rbhost does. [G] for a heap
-  buffer that is not zero.
+  buffer that is not zero. The real-time player (`orb-player`) does not repeat: it outputs
+  silence for a faulting call, so after a fault in the middle of the loop (`patlen0_303`,
+  `patlen0_909`) its output differs from the export's (a deviation of the player only).
 - **Home.** `docs/initial_investigation.md` section 8.2, `docs/export_state.md` section 13.
 
 ### OB-9: distortion amount and shape above 127 index past their tables [C: no check; G: reachable from a file]
@@ -391,32 +396,41 @@ status is a judgment call.
   reads it before the next chase.
 - **Home.** `docs/initial_investigation.md` section 5.3.
 
-### OB-27: the 303, 808 and 909 step functions bound neither the pattern length nor the step [C: the code; G: the effect]
+### OB-27: the 303, 808 and 909 step functions bound neither the pattern length nor the step [C]
 
 - **What.** The step position is the unsigned `(t - base) mod (48*len)` and the step that over
   48, with no check of the length (0..255 from the file) or of the step against the 16 steps a
   pattern holds. A length of 0 divides by zero; a length above 16 reads its steps past the
   pattern.
 - **Where.** The `div`: 303 0x10025423 (`sub_100253A0`), 808 0x10027713 (`sub_10027690`), 909
-  0x1002AB49 (`sub_1002AAC0`). The step's bytes: 303 `pattern + 2 + 6*step`
-  (0x1002557D..0x10025582), 808 and 909 `pattern + 2 + 12*step` (0x1002780F, 0x1002AC98). The
-  exe's header parse copies the length unchanged (`sub_434202`, `sub_432E6E`, `sub_43363E`).
+  0x1002AB49 (`sub_1002AAC0`); nothing is stored before it. The step's bytes: 303 `pattern +
+  2 + 6*step` (0x1002557D..0x10025582), 808 and 909 `pattern + 2 + 12*step` (0x1002780F,
+  0x1002AC98). The exe's header parse copies the length unchanged (`sub_434202`, `sub_432E6E`,
+  `sub_43363E`). The clock's step loop 0x1001F433..0x1001F473 (`sub_1001EF20`) stores the last
+  tick after the loop (0x1001F479).
 - **Trigger.** A song whose device plays a pattern of length 0 or 17..255 (its data or a track
   event selects it). The panel sets 1..16 only.
 - **Effect.** Length 0: a divide error on every call of the step function, before the bar-line
-  latch, so the device never leaves the pattern, enabled or not; the render call faults as in
-  OB-6 and the export repeats a stale buffer (OB-8) [G: by analogy with OB-6, not run]. Length
-  17..255: step 16 is the next pattern's shuffle flag and length, then its steps shifted by two
-  bytes (a drum step 16 has AC, byte 0, = the next pattern's shuffle flag and the bass drum,
-  byte 1, = its length, so the bass drum hits whenever that length is not 0); past pattern
-  31 the device's live parameter block (303 `+0xC7C`, 808 `+0x1890`, 909 `+0x1891`) and the
-  object beyond [G: its content].
-- **Corpus.** None. In the user's third-party collection only `love_sees_no_colour.rbs` holds such
-  patterns (909 D2 and D3, length 32), and it never plays them.
-- **orb.** Deviates on both, to be modeled by task-337: `tb303.rs`, `tr808.rs`, `tr909.rs`
-  `step` return at once on a length of 0 (that device is silent and stays on the pattern; the
-  song plays on) and read zeros for a step past the 16th (no hit on a drum; on the 303 a C with
-  the gate open, since rest is 0).
+  latch, so the device never leaves the pattern, enabled or not. The exception leaves the step
+  loop before the last tick is stored, so the devices after it do not step and every later
+  block faults again; the render call faults as in OB-6, and the export repeats its last
+  written chunk (OB-8), or is all zeros when the fault comes from the start. Length 17..255:
+  step 16 is the next pattern's shuffle flag and length, then its steps shifted by two bytes (a
+  drum step 16 has AC, byte 0, = the next pattern's shuffle flag and the bass drum, byte 1, =
+  its length, so the bass drum hits whenever that length is not 0); past pattern 31 the
+  device's live parameter block (303 `+0xC7C`, 808 `+0x1890`, 909 `+0x1891`), then the panel's
+  changed flags and the object's run-time state [G: their bytes].
+- **Corpus.** The diag songs of task-337, all equal to rbhost: `patlen0_303`, `patlen0_909` (a
+  zero-length pattern taken at bar 2: the export repeats a chunk), `patlen0_808_off` (all
+  zeros), `patlen20_303`, `patlen20_808`, `patlen20_909`, `patlen255_303`, `patlen255_808`,
+  `patlen255_909`, `patlen_live_303`, `patlen_live_808`, `patlen_live_909`. In the user's
+  third-party collection only `love_sees_no_colour.rbs` holds such patterns (909 D2 and D3,
+  length 32), and it never plays them.
+- **orb.** Models both (task-337): `frame::Fault::PatternZeroLength` ends the block and the
+  render call as the original's exception does (`Engine::fault` records it, `orb render`
+  warns), and a step reads the bytes after its pattern from the 32 patterns and the live block.
+  Past the live block orb reads zeros, a deviation [G] decided in task-339 (option A, the user,
+  2026-11-30): the original reads the changed flags and its run-time state there.
 - **Home.** `docs/song_load.md` section 4.6, "The pattern length".
 
 ### OB-28: the 303's tune table and pitch table are read with no bound [C: the code; G: the effect past FILT]
@@ -453,6 +467,77 @@ status is a judgment call.
   `tb303.rs` `TUNE_TABLE` carries the 32 i16 after the table, from the file at the preferred
   base (checked against the CD's DLL by `tables::tests::static_tables_match_dll`). task-335.
 - **Home.** `docs/initial_investigation.md` section 6.1 ("Pitch table").
+
+### OB-29: song-file bytes above their range index the 303, drum and mixer tables with no bound [C: the code; G: the effect]
+
+- **What.** The DLL uses a pattern-mode parameter byte as a table index with no bound, though the
+  tables hold the 0..127 range only (or 32 patterns): a byte of 128..255 reads past the table.
+  task-335 found the sites with a probe of crafted songs; task-341 re-read each instruction.
+- **Where.** Each read takes the byte with a plain byte move and no `cmp`:
+  - 303 pattern number: the step function `sub_100253A0` 0x100253BA `mov bl,[ebp+0C94h]`, the
+    header at `+0x3C + 98p` (0x100253D0 the shuffle flag, 0x10025409 the length).
+  - 808 pattern number: `sub_10027690` 0x100276AA `mov bl,[esi+18D0h]`, the header at
+    `+0x50 + 194p` (0x100276C0). 909: `sub_1002AAC0` 0x1002AADA `mov bl,[ebp+18D3h]`, the
+    header at `+0x51 + 194p` (0x1002AAF0).
+  - 303 resonance (`+0xC80`): 2.0 `sub_10023800` rows `l = trunc(rf*7)` (0x1002386C) and
+    `l + 1`, 0x10023892 `fld flt_1012B364[ebx*8]`, 0x10023899, 0x100238A0; Vintage
+    `sub_10023F10` 0x1002401B `shr esi,4`, 0x10024192 `shl eax,0Bh`, 0x100241E1
+    `fld flt_1012B364[eax*8]`. FILT has 8 rows; rows 8..15 lie past it (0x1014B364..),
+    run-time state.
+  - 808 (`sub_1002A0B4`, `sub_1002A1E4`, `sub_1002A004`): the bass and cymbal tone 0x1002A15C
+    `shl eax,3` / `sar eax,7`, 0x1002A171 `fld TONE8[eax*4]` (f32[8], 0x100340E4); their
+    decay 0x1002A168 `shl edx,4` / 0x1002A181 `sar edx,7`, 0x1002A18A `DEC16[edx*4]` (f32[16],
+    0x10034104); the snare tone 0x1002A249 `lea edx,[edx+edx*4]`, 0x1002A25A `sar edx,7`,
+    0x1002A268 `movsx edx, SD[edx*2]` (i16[5], 0x10034090); the tom and conga tune 0x1002A066
+    `mov al,[arg]`, 0x1002A070 `mov dl, byte ptr T808[eax*2]` (u16[128], 0x1014CBD8, built
+    for 128 entries by `sub_10026F70`, 0x10027133 `cmp ebx,80h`).
+  - 909 (`sub_1002DB24`, `sub_1002DC54`, `sub_1002DA24`, `sub_1002D8B4`): the bass attack
+    0x1002DBBC `shl edx,3` / `sar edx,7`, 0x1002DBC8 `fld C8[edx*4]` (f32[8], 0x10034264); the
+    decays `DT[(d << 4) >> 7]` (f32[16], 0x1014E64C, BSS): bass 0x1002DC00, toms and cymbals
+    0x1002DADD, the hi-hats 0x1002D8E3; the snare tune 0x1002DCB5 `lea edx,[edx+edx*4]`,
+    0x1002DCCD `movsx edx, SD[edx*2]` (i16[5], 0x10034210); the tom, crash and ride tune
+    0x1002DAE6 `mov al,[arg]`, 0x1002DAFB `mov dx, T909[eax*2]` (u16[128], 0x1014E54C, built
+    for 128 entries by `sub_1002A380`, 0x1002A542 `cmp eax,80h`; DT follows at 0x1014E64C).
+  - Mixer (`sub_10012C14`): level `lev` and pan read flat as `PAN[lev*128 + pan]`
+    (0x10012C9A `shl eax,7`, 0x10012C9D `add edx,eax`, 0x10012CA7 `fadd PAN[edx*8]`,
+    0x10012CB5, Vintage 0x10012CF2; PAN f32[128][128][2] at 0x10034550); `T[lev]` 0x10012CCD
+    and 0x10012D1A (the meter); `T[send]` 0x10012CD4, 0x10012D00; `T[master]` 0x100130DD
+    `mov dl,[esi]`, 0x100130DF `fmul T[edx*4]` (f32[128] at 0x10054550 = PAN + 0x20000).
+- **What lies after.** A pattern header past the 32 patterns reads the device's live block,
+  then the object (OB-27's area): pattern 32's shuffle flag and length are the live block's
+  enable flag and pending pattern (32: a length of 32), and from pattern 33 on the header lies
+  past the live block (the changed flags, then run-time state). The knob tables are followed
+  by other data of the file's `.data` (TONE8 by DEC16, the 808's SD by SEQ808, the 909's by
+  SEQ909), by DT after T909, by FILT's run-time neighbors, and by T after PAN: a pan of
+  128..255 reads the next level's row, a level of 128..255 reads T and the memory after it.
+- **Trigger.** A crafted `.rbs` whose pattern-mode chunk holds such a byte: the exe's parses
+  copy the device bytes unchanged (`docs/song_load.md` section 8). A TRAK event cannot (the
+  track load's range is 0..127), and the panel sends 0..127.
+- **Effect.** A pattern number of 32..255 plays a pattern whose header and steps come from the
+  live block and the object, or divides by a length of 0 (OB-27). A knob of 128..255 gives a
+  gain, decay, filter coefficient, pitch step or sample slot from unrelated memory [G: the
+  sound].
+- **Corpus.** None. No song in `tests/songs` or the user's third-party collection has such a
+  byte (task-335's survey).
+- **orb.** Decided in task-340 (the user, 2026-11-30). The pattern number is modeled: the
+  header of pattern 32..255 is read through `object_byte` (`tb303.rs`, `tr808.rs`, `tr909.rs`
+  `step` and `header`; the plugin's gate, `frame::gate_arm`, reads it the same way), so
+  pattern 32 plays from the live block and 33..255 fault `frame::Fault::PatternZeroLength`
+  on the zeros past the live block (task-339 A, a deviation [G]: the original reads its
+  changed flags and run-time state there). The knob bytes are clamped to 127 at the lookup,
+  as task-071 (a) did for the delay and distortion (OB-9, OB-10), a deviation from the
+  original: `Tb303::interpolate`'s `rf` and the Vintage row (the resonance's other, non-table
+  uses keep the byte), `Tr808::bass_or_cymbal`, `snare`, `tom`, `Tr909::dt`, `bass`, `snare`,
+  `pitched`, and `Engine::mixer_update` (level, pan, send, master). The tom tune index, masked
+  `& 127` before task-341 (a wrap the original does not do), is clamped too. Tests:
+  `crates/orb-engine/tests/byte_overrun.rs`, the devices'
+  `pattern_numbers_past_31_read_after_the_patterns`. task-341.
+- **Not changed.** The 909 bass tune picks the sample slot `25 + tune/32` (0x1002DB3E..
+  0x1002DB5E, `mov esi,[ecx+edx*4+64h]`): 128..255 reads slots 29..32 (sd1..sd4), the same
+  slots in orb, so no panic and no clamp.
+- **Home.** `docs/song_load.md` section 4.6 ("The pattern number"); `docs/initial_investigation.md`
+  section 4 (the mixer), sections 6.2 and 6.3 (the resonance rows) and section 7 (the drum
+  tables).
 
 ## 3. Export (Rebirth.exe)
 
@@ -721,7 +806,10 @@ See OB-8 for the unclean buffer.
 - **orb.** The plugin models it (task-300): a device unchecked under Options > Output Routing >
   To Mix-L/R skips the smoothing and the mix loop as here, so its gains freeze and glide back
   when it is checked again (`Frame::block_taps`, `docs/plugin.md` section 13.1). Not in the CLI
-  or the standalone app (no routing there).
+  or the standalone app (no routing there). The plugin's preview ignores the routing (task-358):
+  entering it, a channel that was out of the Mix has its gains snapped to their targets
+  (`Frame::snap_gains`), so it does not glide from the frozen gains; leaving it, the channel
+  freezes again where the preview left it.
 - **Home.** `docs/rewire.md` section 4.
 
 ### Q-7: a disabled ReWire Mix-L or Mix-R bus accumulates in a scratch [C]

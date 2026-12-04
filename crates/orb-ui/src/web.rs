@@ -151,9 +151,46 @@ pub struct Radio {
     /// Radio mode was started by a link: until the audio runs (the first tap), the status line
     /// says to tap.
     hint: bool,
-    /// The last frame's transport in the open document: its number, position, loop start and
-    /// loop end in ticks.
-    prev: Option<(u64, i32, i32, i32)>,
+    /// The last frame's player generation and its count of loop ends the player stopped at
+    /// (`Snapshot::loop_ends`, task-347): a rise within a generation is the end of the song.
+    ends: Option<(u32, u32)>,
+    /// The random song picked ahead and being downloaded into the cache and the memory file
+    /// system ([`PREFETCH`]), opened at the loop end or by the skip button (task-347).
+    next: Option<PathBuf>,
+    /// The document number a pick ahead was last tried for: one try per document.
+    prefetch_for: u64,
+    /// The song picked ahead, sent to the player as its waiting song once downloaded
+    /// (task-354): the player starts it by itself at the loop end, and the page then makes it
+    /// the open document (`App::web_radio_started`).
+    queued: Option<Queued>,
+    /// The last waiting song's id.
+    queued_id: u32,
+    /// The document number a waiting song was last tried for: one try per document.
+    queue_for: u64,
+}
+
+/// A waiting song sent to the player (task-354).
+struct Queued {
+    id: u32,
+    /// The document number it waits behind: another document drops it.
+    behind: u64,
+    path: PathBuf,
+    opened: crate::session::Opened,
+    mod_name: String,
+    kit: orb_cli::mods::Kit,
+}
+
+/// How far the download of the song picked ahead is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ahead {
+    Running,
+    Done,
+    Failed,
+}
+
+thread_local! {
+    /// The song radio mode picked ahead (task-347) and how its download went.
+    static PREFETCH: RefCell<Option<(PathBuf, Ahead)>> = const { RefCell::new(None) };
 }
 
 // ---- the address bar and the History API (task-326) ------------------------------------------
@@ -514,9 +551,21 @@ pub fn state() -> String {
         })
     });
     let frame = STATE.with_borrow(|s| s.clone());
+    let renderer = RENDERER.with_borrow(|s| {
+        if s.is_empty() {
+            "null".into()
+        } else {
+            js_sys::JSON::stringify(&s.as_str().into())
+                .ok()
+                .and_then(|j| j.as_string())
+                .unwrap_or_else(|| "null".into())
+        }
+    });
     format!(
-        "{{{},{},{}}}",
+        "{{{},\"renderer\":{},{},{},{}}}",
         ctx.unwrap_or_else(|| "\"context\":null".into()),
+        renderer,
+        textures_state(),
         collection_state(),
         if frame.is_empty() {
             "\"frames\":null".into()
@@ -1005,11 +1054,164 @@ thread_local! {
     /// The audio output, open for the page's life.
     static OUTPUT: RefCell<Option<orb_player::web::WebOutput>> = const { RefCell::new(None) };
     static RUNNER: RefCell<Option<eframe::WebRunner>> = const { RefCell::new(None) };
+    /// wgpu's adapter: backend, device type and name (`state`'s `renderer`).
+    static RENDERER: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+#[cfg(feature = "app")]
+thread_local! {
+    /// The device's `max_texture_dimension_2d` (0 before the renderer starts).
+    static TEXTURE_LIMIT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The largest texture of the page so far (egui's and the canvas's), and the canvas's
+    /// drawing buffer in the last frame.
+    static LARGEST_TEXTURE: std::cell::Cell<[u32; 2]> = const { std::cell::Cell::new([0, 0]) };
+    static CANVAS_SIZE: std::cell::Cell<[u32; 2]> = const { std::cell::Cell::new([0, 0]) };
+    /// The canvas's CSS max size set last ([`renderer_frame`]).
+    static CANVAS_MAX: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    /// The wgpu errors no error scope caught ([`uncaptured_error`]).
+    static GPU_ERRORS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The WebGPU device was lost ([`device_lost`]).
+    static DEVICE_LOST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The page is being left or reloaded (between `pagehide` and `pageshow`): a lost device
+    /// shows no box then.
+    static PAGE_HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `?debug-device-lost` destroyed the device: its `Destroyed` reason shows the box.
+    static DEBUG_DESTROYED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(feature = "app")]
+/// The console lines of uncaptured wgpu errors at most (one may come every frame).
+const GPU_ERRORS_LOGGED: u32 = 10;
+
+#[cfg(feature = "app")]
+/// A wgpu error no error scope caught (the device's handler, task-362): logged, and the first
+/// one is shown in the page's error box with its text (one box, however many come).
+fn uncaptured_error(error: &str) {
+    let n = GPU_ERRORS.get() + 1;
+    GPU_ERRORS.set(n);
+    if n <= GPU_ERRORS_LOGGED {
+        web_sys::console::error_1(&format!("OpenRB-338: wgpu error {n}: {error}").into());
+    }
+    if n == GPU_ERRORS_LOGGED {
+        web_sys::console::error_1(&"OpenRB-338: further wgpu errors are not logged".into());
+    }
+    // (after a lost device its box stays: the loss says more than what follows from it)
+    if n == 1 && !DEVICE_LOST.get() {
+        if let Some(l) = document().and_then(|d| d.get_element_by_id("orb-loading")) {
+            l.remove();
+        }
+        show_error_box(&crate::web_renderer::uncaptured_error(error));
+    }
+}
+
+#[cfg(feature = "app")]
+/// The WebGPU device was lost (task-363, the device's lost callback: the `GPUDevice.lost`
+/// promise resolved): neither egui-wgpu nor eframe makes a new device, so the canvas would stay
+/// dark. Logged, and the page's error box says so, once, with the loading screen removed. The
+/// page never destroys its device (wgpu's WebGPU device does nothing when dropped), so a
+/// `Destroyed` reason is shown only for `?debug-device-lost`; nor is a loss shown while the
+/// page is being left or reloaded.
+fn device_lost(reason: eframe::wgpu::DeviceLostReason, message: &str) {
+    web_sys::console::error_1(
+        &format!("OpenRB-338: the WebGPU device was lost ({reason:?}): {message}").into(),
+    );
+    let destroyed = reason == eframe::wgpu::DeviceLostReason::Destroyed;
+    if DEVICE_LOST.get() || PAGE_HIDDEN.get() || (destroyed && !DEBUG_DESTROYED.get()) {
+        return;
+    }
+    DEVICE_LOST.set(true);
+    if let Some(l) = document().and_then(|d| d.get_element_by_id("orb-loading")) {
+        l.remove();
+    }
+    show_error_box(&crate::web_renderer::device_lost(message));
+}
+
+#[cfg(feature = "app")]
+/// Notes the page being left or reloaded (`pagehide`) and shown again (`pageshow`, from the
+/// back-forward cache), for [`device_lost`].
+fn listen_pagehide() {
+    let Some(w) = window() else {
+        return;
+    };
+    for (event, hidden) in [("pagehide", true), ("pageshow", false)] {
+        let f = Closure::<dyn Fn()>::new(move || PAGE_HIDDEN.set(hidden));
+        let _ = w.add_event_listener_with_callback(event, f.as_ref().unchecked_ref());
+        f.forget();
+    }
+}
+
+#[cfg(feature = "app")]
+/// Keeps the canvas's drawing buffer, the surface texture eframe configures every frame, within
+/// the device's texture limit (task-362; wgpu refuses a larger surface, and its GL backend then
+/// panics): its CSS max size at the current DPR, for eframe's resize observer, and its buffer
+/// made smaller at once when it is over the limit already (the first frame, a DPR change).
+/// Called when the device is made, before the first frame, and in every frame.
+fn clamp_canvas() -> Option<web_sys::HtmlCanvasElement> {
+    let canvas = document()
+        .and_then(|d| d.get_element_by_id("orb-canvas"))
+        .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())?;
+    let limit = TEXTURE_LIMIT.get();
+    if limit == 0 {
+        return Some(canvas);
+    }
+    let dpr = window().map_or(1.0, |w| w.device_pixel_ratio());
+    let max = crate::web_renderer::canvas_max_css(limit, dpr);
+    if CANVAS_MAX.get() != max {
+        CANVAS_MAX.set(max);
+        let style = canvas.style();
+        let _ = style.set_property("max-width", &format!("{max}px"));
+        let _ = style.set_property("max-height", &format!("{max}px"));
+    }
+    if canvas.width() > limit {
+        canvas.set_width(limit);
+    }
+    if canvas.height() > limit {
+        canvas.set_height(limit);
+    }
+    Some(canvas)
+}
+
+#[cfg(feature = "app")]
+/// The renderer's part of a frame (task-362): the canvas kept within the texture limit
+/// ([`clamp_canvas`]; the part textures are capped at the limit where they are made,
+/// `app::part_texture`), and the largest texture so far noted for `state`.
+fn renderer_frame(ctx: &egui::Context) {
+    let Some(canvas) = clamp_canvas() else {
+        return;
+    };
+    let size = [canvas.width(), canvas.height()];
+    CANVAS_SIZE.set(size);
+    let mut big = crate::web_renderer::larger(LARGEST_TEXTURE.get(), size);
+    for (_, meta) in ctx.tex_manager().read().allocated() {
+        let s = [meta.size[0] as u32, meta.size[1] as u32];
+        big = crate::web_renderer::larger(big, s);
+    }
+    LARGEST_TEXTURE.set(big);
+}
+
+#[cfg(feature = "app")]
+/// `state`'s `textures`: the limit, the largest so far and the canvas, the uncaptured wgpu
+/// errors, and whether the WebGPU device was lost.
+fn textures_state() -> String {
+    let [lw, lh] = LARGEST_TEXTURE.get();
+    let [cw, ch] = CANVAS_SIZE.get();
+    format!(
+        "\"textures\":{{\"limit\":{},\"largest\":[{lw},{lh}],\"canvas\":[{cw},{ch}]}},\
+         \"gpuErrors\":{},\"deviceLost\":{}",
+        match TEXTURE_LIMIT.get() {
+            0 => "null".to_string(),
+            n => n.to_string(),
+        },
+        GPU_ERRORS.get(),
+        DEVICE_LOST.get()
+    )
 }
 
 /// Starts the page: the panel on `canvas`, the audio with the worklet module at `worklet_url`
 /// (relative to the page, so any sub-path works). The page's query `?debug-panic` panics in the
-/// first frame on purpose (the error box's test, as the native `--debug-panic-window`).
+/// first frame on purpose (the error box's test, as the native `--debug-panic-window`);
+/// `?debug-gpu-error` makes an uncaptured wgpu error and `?debug-device-lost` destroys the WebGPU
+/// device (task-362, task-363).
 #[cfg(feature = "app")]
 pub async fn start(canvas: web_sys::HtmlCanvasElement, worklet_url: &str) -> Result<(), JsValue> {
     use std::sync::Arc;
@@ -1026,6 +1228,12 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, worklet_url: &str) -> Res
     let debug_panic = window()
         .and_then(|w| w.location().search().ok())
         .is_some_and(|q| q.split(['?', '&']).any(|p| p == "debug-panic"));
+    let debug_gpu_error = window()
+        .and_then(|w| w.location().search().ok())
+        .is_some_and(|q| q.split(['?', '&']).any(|p| p == "debug-gpu-error"));
+    let debug_device_lost = window()
+        .and_then(|w| w.location().search().ok())
+        .is_some_and(|q| q.split(['?', '&']).any(|p| p == "debug-device-lost"));
     let mut settings = crate::settings::Settings::load();
     // ?skin=classic or ?skin=modern: this load's skin, not the saved setting (task-326)
     let search = location_search();
@@ -1084,12 +1292,86 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, worklet_url: &str) -> Res
         orb_player::remote::Player::new(tables.clone(), samples.clone(), Box::new(out.transport()));
     OUTPUT.with_borrow_mut(|o| *o = Some(out));
     let link = crate::link::Link::with_port(Box::new(WebPort(player)), tables, samples.clone());
-    let options = eframe::WebOptions::default();
+    // WebGPU, else WebGL2 (egui-wgpu's default, `web_renderer`); `?webgl`: WebGL2 only
+    let mut options = eframe::WebOptions::default();
+    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    if crate::web_renderer::webgl_param(&search) {
+        setup.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+    }
+    // egui-wgpu's device, but its texture limit no more than the adapter's (egui-wgpu asks for
+    // 8192 whatever the adapter has) and `?max-texture=N`'s (task-362)
+    let egui_device = setup.device_descriptor.clone();
+    let query = search.clone();
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut d = egui_device(adapter);
+        d.required_limits.max_texture_dimension_2d =
+            crate::web_renderer::texture_limit(adapter.limits().max_texture_dimension_2d, &query);
+        d
+    });
+    options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
     runner
         .start(
             canvas,
             options,
             Box::new(move |cc| {
+                if let Some(rs) = &cc.wgpu_render_state {
+                    let i = rs.adapter.get_info();
+                    let r = format!("{:?} {:?} {}", i.backend, i.device_type, i.name);
+                    web_sys::console::log_1(&format!("OpenRB-338: renderer: wgpu {r}").into());
+                    RENDERER.with_borrow_mut(|s| *s = r);
+                    let limit = rs.device.limits().max_texture_dimension_2d;
+                    web_sys::console::log_1(&format!("OpenRB-338: texture limit: {limit}").into());
+                    TEXTURE_LIMIT.set(limit);
+                    clamp_canvas();
+                    // an error no error scope caught: the error box (the browser's WebGPU only
+                    // logs it; wgpu's own GL backend would panic)
+                    rs.device
+                        .on_uncaptured_error(Arc::new(|e| uncaptured_error(&e.to_string())));
+                    // a lost WebGPU device: the error box (task-363); WebGL2's lost context
+                    // has index.html's `webglcontextlost` handler
+                    if i.backend == eframe::wgpu::Backend::BrowserWebGpu {
+                        listen_pagehide();
+                        rs.device
+                            .set_device_lost_callback(|r, m| device_lost(r, &m));
+                        // `?debug-device-lost`: the device destroyed by a fixed 3 s timer set
+                        // with the callback, whether a frame was drawn or not (its test)
+                        if debug_device_lost {
+                            let device = rs.device.clone();
+                            let destroy = Closure::once_into_js(move || {
+                                web_sys::console::warn_1(
+                                    &"OpenRB-338: ?debug-device-lost: destroying the device".into(),
+                                );
+                                DEBUG_DESTROYED.set(true);
+                                device.destroy();
+                            });
+                            if let Some(w) = window() {
+                                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                                    destroy.unchecked_ref(),
+                                    3000,
+                                );
+                            }
+                        }
+                    }
+                    // `?debug-gpu-error`: a texture over the limit, a validation error on
+                    // purpose (the handler's test, as `?debug-panic` the panic hook's)
+                    if debug_gpu_error {
+                        let side = limit.saturating_add(1);
+                        let _ = rs.device.create_texture(&eframe::wgpu::TextureDescriptor {
+                            label: Some("?debug-gpu-error"),
+                            size: eframe::wgpu::Extent3d {
+                                width: side,
+                                height: 1,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: eframe::wgpu::TextureDimension::D2,
+                            format: eframe::wgpu::TextureFormat::Rgba8Unorm,
+                            usage: eframe::wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        });
+                    }
+                }
                 // always dark (task-127), as natively
                 cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
                 // the app's fonts only, as natively: eframe's fallback draws a glyph the fonts
@@ -1109,7 +1391,8 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, worklet_url: &str) -> Res
                 Ok(Box::new(app))
             }),
         )
-        .await?;
+        .await
+        .map_err(|e| JsValue::from_str(&crate::web_renderer::start_error(&js_text(e))))?;
     RUNNER.with_borrow_mut(|r| *r = Some(runner));
     Ok(())
 }
@@ -1155,6 +1438,8 @@ impl crate::app::App {
                 });
             });
         }
+        #[cfg(feature = "app")]
+        renderer_frame(ctx);
         set_title(&self.page_title_text());
         self.web_nav_frame();
         self.web_radio_frame();
@@ -1277,6 +1562,10 @@ impl crate::app::App {
         };
         link.reload(engine, &mut self.panel);
         link.send(then);
+        // the new worklet has no waiting song: radio mode sends it again (task-354)
+        link.clear_next();
+        self.web_radio.queued = None;
+        self.web_radio.queue_for = 0;
         self.status = Some(format!("Audio restarted ({why})"));
     }
 
@@ -1439,8 +1728,7 @@ impl crate::app::App {
 pub const COLLECTION_MODS: &str = crate::collection::MODS_FOLDER;
 /// The song collection's folder in memory: where File > Open from Collection... starts.
 pub const COLLECTION_SONGS: &str = crate::collection::SONGS_FOLDER;
-/// The index of the collections, next to the page (`scripts/build-web.sh --index`).
-const INDEX_URL: &str = "index.json";
+use crate::collection::INDEX_URL;
 /// The page's download cache (the Cache API), keyed by a file's SHA-256.
 const CACHE_NAME: &str = "orb-collection";
 
@@ -1606,7 +1894,8 @@ async fn open_cache() -> Option<JsValue> {
 
 /// The download of `serial` is still the one shown.
 fn current(serial: u64) -> bool {
-    DOWNLOAD.with_borrow(|d| d.as_ref().is_some_and(|d| d.serial == serial))
+    // serial 0: a download with no dialog (the song picked ahead, task-347)
+    serial == 0 || DOWNLOAD.with_borrow(|d| d.as_ref().is_some_and(|d| d.serial == serial))
 }
 
 fn progress(serial: u64, done: u64) {
@@ -2049,10 +2338,14 @@ impl crate::app::App {
     /// Collection does (the unsaved-changes prompt first; a Cancel leaves radio mode off) and
     /// plays it; turning it off only stops the picking.
     pub fn web_toggle_radio(&mut self) {
-        let r = &mut self.web_radio;
-        if r.on {
-            *r = Radio {
+        if self.web_radio.on {
+            // the waiting song goes with it, and the ids go on (a dropped id is never reused)
+            if let Some(link) = &mut self.link {
+                link.clear_next();
+            }
+            self.web_radio = Radio {
                 seen: self.doc_serial,
+                queued_id: self.web_radio.queued_id,
                 ..Radio::default()
             };
             return;
@@ -2089,6 +2382,7 @@ impl crate::app::App {
         if self.web_radio.arming.take().is_some() {
             self.web_radio = Radio {
                 seen: self.doc_serial,
+                queued_id: self.web_radio.queued_id,
                 ..Radio::default()
             };
         } else {
@@ -2105,22 +2399,120 @@ impl crate::app::App {
         if !self.web_radio.on {
             return;
         }
-        if let Some(p) = self.web_random_pick() {
+        if let Some(p) = self.web_radio_pick() {
             self.web_radio.picked = Some((self.doc_serial, js_sys::Date::now()));
             self.web_radio.play_due = true;
             self.web_open_song(&p);
         }
     }
 
-    /// Each frame: plays the song radio mode opened, and at the loop end of the song playing
-    /// opens the next random one, unless the song is modified (then it says so and keeps it).
+    /// The song radio mode opens next: the one picked ahead (unless its download failed or it
+    /// is the open song), else a random one now.
+    fn web_radio_pick(&mut self) -> Option<PathBuf> {
+        if let Some(p) = self.web_radio.next.take() {
+            let failed = PREFETCH.with_borrow(|a| {
+                a.as_ref()
+                    .is_some_and(|(q, st)| *q == p && *st == Ahead::Failed)
+            });
+            if !failed && self.doc.path.as_deref() != Some(p.as_path()) {
+                return Some(p);
+            }
+        }
+        self.web_random_pick()
+    }
+
+    /// Picks the next random song while this one plays and downloads it and its mod, into the
+    /// cache and the memory file system, as an open would (task-347). One try per document.
+    fn web_radio_prefetch(&mut self) {
+        if !matches!(
+            COLLECTION.with_borrow(|c| c.clone()),
+            CollectionState::Ready(..)
+        ) {
+            return;
+        }
+        self.web_radio.prefetch_for = self.doc_serial;
+        let Some(path) = self.web_random_pick() else {
+            return;
+        };
+        // the mod the open will use: its INFO name through the UI's one rule
+        // (`resolve_mod_file`: the preferred file among those that share the name)
+        let mod_name = INDEX.with_borrow(|i| {
+            let i = i.as_ref()?;
+            let s = i.song(&crate::collection::Link::song_of_mem_path(&path)?)?;
+            s.mod_name.clone()
+        });
+        let mut paths = vec![path.clone()];
+        if let Some(n) = mod_name.filter(|n| n != orb_cli::mods::STANDARD)
+            && let Ok(Some(m)) = self.resolve_mod_file(&n)
+        {
+            paths.push(m);
+        }
+        let wanted: Vec<(PathBuf, crate::collection::File)> = paths
+            .into_iter()
+            .filter_map(|p| match LAZY.with_borrow(|l| l.get(&p).cloned()) {
+                Some(Source::Remote(f)) => Some((p, f)),
+                _ => None,
+            })
+            .collect();
+        self.web_radio.next = Some(path.clone());
+        PREFETCH.with_borrow_mut(|a| *a = Some((path.clone(), Ahead::Running)));
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut ok = true;
+            for (p, f) in wanted {
+                let got = fetch_file(&f, 0)
+                    .await
+                    .and_then(|b| orb_cli::fs::write(&p, &b).map_err(|e| e.to_string()));
+                if got.is_err() {
+                    ok = false;
+                    break;
+                }
+                LAZY.with_borrow_mut(|l| l.remove(&p));
+            }
+            PREFETCH.with_borrow_mut(|a| {
+                if let Some((q, st)) = a
+                    && *q == path
+                {
+                    *st = if ok { Ahead::Done } else { Ahead::Failed };
+                }
+            });
+        });
+    }
+
+    /// Each frame: plays the song radio mode opened, and when the player stopped the song at its
+    /// loop end opens the next random one, unless the song is modified (then it says so and keeps
+    /// it); while a song plays, the next one is picked and downloaded ahead.
     fn web_radio_frame(&mut self) {
+        // the player started the waiting song at the loop end (task-354): it is the open
+        // document now, before anything below looks at the document
+        let started = self
+            .link
+            .as_mut()
+            .map(|l| l.player().snapshot().next_started);
+        if let Some(q) = self.web_radio.queued.take_if(|q| started == Some(q.id)) {
+            self.web_radio_started(q);
+        }
         let now = js_sys::Date::now();
         let serial = self.doc_serial;
         let audible = OUTPUT.with_borrow(|o| o.as_ref().is_some_and(|o| o.audible()));
+        // the player stops at the loop end in radio mode only (`Snapshot::stop_at_loop_end`
+        // says what it does; a restarted audio player starts with it off)
+        let snap = self.link.as_mut().map(|l| {
+            let p = l.player();
+            let s = *p.snapshot();
+            if s.stop_at_loop_end != self.web_radio.on && p.unapplied() == 0 {
+                let _ = p.send(orb_player::Command::StopAtLoopEnd(self.web_radio.on));
+            }
+            s
+        });
         let r = &mut self.web_radio;
         if !r.on {
-            r.prev = None;
+            r.ends = None;
+            r.next = None;
+            if r.queued.take().is_some()
+                && let Some(l) = &mut self.link
+            {
+                l.clear_next();
+            }
             return;
         }
         if r.hint {
@@ -2165,29 +2557,208 @@ impl crate::app::App {
                 }
             }
         }
-        let t = &self.panel.transport;
-        let cur = (serial, t.position, t.loop_start, t.loop_end);
-        let prev = r.prev.replace(cur);
-        let Some(prev) = prev.filter(|p| p.0 == serial) else {
+        let Some(snap) = snap else { return };
+        // a waiting song waits behind its own document only, and not behind an edited one
+        let modified = self.asks_to_save();
+        if self
+            .web_radio
+            .queued
+            .take_if(|q| q.behind != serial || modified)
+            .is_some()
+            && let Some(l) = &mut self.link
+        {
+            l.clear_next();
+        }
+        let r = &mut self.web_radio;
+        // the end: the player stopped the song at its loop end since the last frame
+        let key = (snap.generation, snap.loop_ends);
+        let ended = r
+            .ends
+            .replace(key)
+            .is_some_and(|p| p.0 == key.0 && p.1 != key.1);
+        if ended && r.picked.is_none() {
+            // a waiting song the player did not start (a restarted worklet) is not wanted now
+            if r.queued.take().is_some()
+                && let Some(l) = &mut self.link
+            {
+                l.clear_next();
+            }
+            if self.asks_to_save() {
+                self.status = Some(
+                    "Radio Mode keeps this song: it is modified. Save it, or turn Radio Mode \
+                     off and on, for the next one"
+                        .into(),
+                );
+            } else if let Some(p) = self.web_radio_pick() {
+                let r = &mut self.web_radio;
+                r.picked = Some((serial, now));
+                r.play_due = true;
+                self.web_open_song(&p);
+            }
+            return;
+        }
+        let r = &self.web_radio;
+        if r.next.is_none()
+            && r.prefetch_for != serial
+            && r.picked.is_none()
+            && !r.play_due
+            && snap.playing
+            && !download_shown()
+            && !self.asking()
+        {
+            self.web_radio_prefetch();
+        }
+        // the song picked ahead is downloaded: the player gets it as its waiting song
+        let r = &self.web_radio;
+        let done = r.next.as_ref().is_some_and(|p| {
+            PREFETCH.with_borrow(|a| a.as_ref() == Some(&(p.clone(), Ahead::Done)))
+        });
+        if done
+            && r.queued.is_none()
+            && r.queue_for != serial
+            && r.picked.is_none()
+            && !r.play_due
+            && snap.playing
+            && !modified
+            && !self.asking()
+        {
+            self.web_radio_queue();
+        }
+    }
+
+    /// Sends the song picked ahead, downloaded with its mod, to the player as its waiting
+    /// song (task-354, `Link::queue_next`): read and built as an open would, with the mod the
+    /// open would use. A song that does not read, whose mod is not at hand, or that the node
+    /// pool refuses is not sent; the loop end then opens it as before (and shows why).
+    fn web_radio_queue(&mut self) {
+        use orb_cli::mods::Kit;
+        self.web_radio.queue_for = self.doc_serial;
+        let Some(path) = self.web_radio.next.clone() else {
             return;
         };
-        if !(t.playing && t.looping && t.song_mode)
-            || r.picked.is_some()
-            || !crate::collection::loop_wrapped(prev.1, t.position, t.loop_start, t.loop_end)
+        let Ok(opened) = crate::session::open_song(&path) else {
+            return;
+        };
+        let mod_name = opened.engine.mod_name.clone();
+        let kit = if mod_name == orb_cli::mods::STANDARD {
+            Kit::Standard
+        } else {
+            match self.resolve_mod_file(&mod_name) {
+                Ok(Some(m)) if !orb_cli::fs::is_lazy(&m) => Kit::Mod(m),
+                _ => return,
+            }
+        };
+        let Ok(samples) = self.kit_samples(&kit) else {
+            return;
+        };
+        let id = self.web_radio.queued_id.wrapping_add(1).max(1);
+        let Some(link) = &mut self.link else { return };
+        if link.queue_next(id, &opened.engine, samples).is_err() {
+            return;
+        }
+        let r = &mut self.web_radio;
+        r.queued_id = id;
+        r.queued = Some(Queued {
+            id,
+            behind: self.doc_serial,
+            path,
+            opened,
+            mod_name,
+            kit,
+        });
+    }
+
+    /// The player started the waiting song `q` at the loop end (task-354): it becomes the open
+    /// document as an open makes it (the panel, the title, the address, the next pick ahead),
+    /// with nothing sent to the player, which plays it already.
+    ///
+    /// Only while it is still wanted (the review of task-354): the player may have started it
+    /// in the same frame that the page did what drops it.
+    /// - Another document opened since it was queued: that open sent its Stop and Load, which the
+    ///   player applies after this switch (a switch seen in a snapshot ran before them), so the
+    ///   opened song replaces the started one there; the page keeps its document.
+    /// - The open song was edited: radio mode keeps an edited song (section 9.5), so the document,
+    ///   edits included, goes back into the player as a restarted worklet gets it
+    ///   (`Link::rebuild_song`, `Link::reload`: stopped at its start), and the status line says
+    ///   why, as at a loop end.
+    fn web_radio_started(&mut self, q: Queued) {
+        if q.behind != self.doc_serial || self.asks_to_save() {
+            if let Some(link) = &mut self.link {
+                link.refuse_next();
+            }
+            if q.behind == self.doc_serial {
+                self.web_radio_keep_edited();
+            }
+            return;
+        }
+        let Some(link) = &mut self.link else { return };
+        if !link.next_started(&q.opened.engine, &mut self.panel) {
+            return;
+        }
+        web_sys::console::log_1(
+            &format!(
+                "OpenRB-338: Radio Mode: {} started at the loop end",
+                file_name(&q.path)
+            )
+            .into(),
+        );
+        self.settle(
+            Some(q.path),
+            q.opened.source,
+            q.opened.facts_1x,
+            q.mod_name,
+            q.kit,
+        );
+        let r = &mut self.web_radio;
+        r.seen = self.doc_serial;
+        r.picked = None;
+        r.play_due = false;
+        r.next = None;
+        r.ends = None;
+    }
+
+    /// The player started the waiting song although the open song was edited meanwhile
+    /// ([`App::web_radio_started`]): the open song, as Save writes it, is loaded into the player
+    /// again, stopped, and the panel stays.
+    fn web_radio_keep_edited(&mut self) {
+        let song = self.song_for_save().and_then(|s| {
+            orb_engine::load::convert(&s).map_err(|e| format!("cannot load the song: {e:?}"))
+        });
+        let Some(link) = &mut self.link else { return };
+        match song.map(|s| link.rebuild_song(&s)) {
+            Ok(Ok(e)) => link.reload(e, &mut self.panel),
+            Ok(Err(_)) => return self.fail(orb_engine::frame::LoadRefused::ALERT),
+            Err(e) => return self.fail(e),
+        }
+        self.status = Some(
+            "Radio Mode keeps this song: it is modified. Save it, or turn Radio Mode off and on, \
+             for the next one"
+                .into(),
+        );
+    }
+
+    /// While the page is hidden (task-354): eframe runs no frame there, only `App::logic` at
+    /// the pace of the browser's timers, so radio mode does here what its frame does (the
+    /// player's snapshots, the switch and the next pick ahead, the title and the address).
+    pub fn web_hidden_logic(&mut self, ctx: &egui::Context) {
+        if !window()
+            .and_then(|w| w.document())
+            .is_some_and(|d| d.hidden())
         {
             return;
         }
-        if self.asks_to_save() {
-            self.status = Some(
-                "Radio Mode keeps this song: it is modified. Save it, or turn Radio Mode off \
-                 and on, for the next one"
-                    .into(),
-            );
-        } else if let Some(p) = self.web_random_pick() {
-            let r = &mut self.web_radio;
-            r.picked = Some((serial, now));
-            r.play_due = true;
-            self.web_open_song(&p);
+        for p in take_picked() {
+            self.web_picked(p);
+        }
+        self.web_radio_frame();
+        if let Some(link) = &mut self.link {
+            link.sync(&mut self.panel);
+        }
+        set_title(&self.page_title_text());
+        self.web_nav_frame();
+        if self.web_radio.on {
+            // the next call, at the browser's next timer
+            ctx.request_repaint();
         }
     }
 

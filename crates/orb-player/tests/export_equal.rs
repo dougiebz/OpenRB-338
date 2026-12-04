@@ -11,11 +11,15 @@
 //! the export's frames sample for sample, whatever the callback sizes (they vary below), and so
 //! the corpus reference (the WAV's sha256 in the manifest).
 //!
-//! The two songs whose export faults (the PCF's division by zero from block 6, the
-//! `pcf_*_wave127` songs) are compared too: the export's chunk buffer never gets written, so it
-//! stays zero and the reference is the all-zero WAV, and the player outputs silence for a
-//! faulting call; the player's snapshot must report the faulted calls
-//! ([`orb_player::Snapshot::faulted_calls`]).
+//! The songs whose export faults are compared too, and the player's snapshot must report the
+//! faulted calls ([`orb_player::Snapshot::faulted_calls`]). The PCF's division by zero from
+//! block 6 (the `pcf_*_wave127` songs) and the off 808's zero-length pattern
+//! (`patlen0_808_off`, task-337) fault from the start: the export's chunk buffer never gets
+//! written, so it stays zero and the reference is the all-zero WAV, and the player outputs
+//! silence for a faulting call. Where a step function faults in the middle of the loop
+//! (`patlen0_303`, `patlen0_909`), the export repeats its last written chunk (OB-8) while the
+//! player is silent, so the two are equal only before the call that faults, and the export is
+//! what equals the reference.
 //!
 //! Every `diag`, `app` and `shipped` entry is checked (the 8 shipped songs of the built-in kit;
 //! the corpus' modded songs need the user's mods), in the optimized test profile in 3 s.
@@ -38,7 +42,10 @@ struct Outcome {
     faulted: bool,
     player_faulted_calls: u64,
     equal: bool,
+    /// Equal before the export's chunk and the player's call that fault (a faulting song).
+    prefix_equal: bool,
     sha_ok: bool,
+    export_sha_ok: bool,
 }
 
 fn check(name: &str, entry: &serde_json::Value) -> Outcome {
@@ -53,6 +60,10 @@ fn check(name: &str, entry: &serde_json::Value) -> Outcome {
     let mut eng = Engine::new(tables(), Devices::implemented(Some(samples())));
     let want = export::export_song(&mut eng, &s, idle).unwrap();
     let faulted = eng.fault().is_some();
+    // the frame of the loop where the export's first fault ends a block (0: before the loop)
+    let fault_frame = eng
+        .fault()
+        .map(|f| f.block.saturating_sub(idle as u64) as usize * 64);
     // the player
     let (mut p, mut a) = Player::new(tables(), Some(samples()));
     assert!(p.load(&s, Some(samples())).is_ok());
@@ -73,17 +84,27 @@ fn check(name: &str, entry: &serde_json::Value) -> Outcome {
         a.render_i16(&mut got[at..end]);
         at = end;
     }
-    let sha: String = Sha256::digest(export::wav_bytes(&got))
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha = |v: &[i16]| -> String {
+        Sha256::digest(export::wav_bytes(v))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let reference = entry["wav_sha256"].as_str().unwrap();
+    // the export's chunk and the player's longest call before the fault are equal
+    let k = fault_frame.map_or(0, |f| {
+        (f / export::CHUNK_FRAMES as usize * export::CHUNK_FRAMES as usize)
+            .saturating_sub(*SIZES.iter().max().unwrap())
+    });
     p.collect_garbage();
     Outcome {
         name: name.to_string(),
         faulted,
         player_faulted_calls: p.snapshot().faulted_calls,
         equal: got == want,
-        sha_ok: sha == entry["wav_sha256"].as_str().unwrap(),
+        prefix_equal: got[..2 * k] == want[..2 * k],
+        sha_ok: sha(&got) == reference,
+        export_sha_ok: sha(&want) == reference,
     }
 }
 
@@ -120,7 +141,11 @@ fn the_player_outputs_the_export_after_the_same_idle_count() {
     let mut faulted = Vec::new();
     for o in &outcomes {
         if o.faulted {
-            assert!(o.name.contains("wave127"), "{}: the export faults", o.name);
+            assert!(
+                o.name.contains("wave127") || o.name.contains("patlen0_"),
+                "{}: the export faults",
+                o.name
+            );
             assert!(
                 o.player_faulted_calls > 0,
                 "{}: the player reports no fault",
@@ -130,21 +155,24 @@ fn the_player_outputs_the_export_after_the_same_idle_count() {
         } else {
             assert_eq!(o.player_faulted_calls, 0, "{}", o.name);
         }
+        // after a fault in the middle of the loop the player is silent where the export repeats
+        // its last written chunk (OB-8): a deviation of the player, documented in
+        // docs/original_bugs.md OB-8 and docs/song_load.md 4.6
         assert!(
-            o.equal,
+            o.equal || o.faulted && o.prefix_equal,
             "{}: the player's output differs from the export",
             o.name
         );
         assert!(
-            o.sha_ok,
+            o.sha_ok || o.faulted && o.export_sha_ok,
             "{}: the player's output differs from the reference",
             o.name
         );
         checked += 1;
     }
-    // 145 diag + 11 app + 8 shipped
-    assert_eq!(checked, 164);
-    assert_eq!(faulted.len(), 2);
+    // 157 diag + 11 app + 8 shipped
+    assert_eq!(checked, 176);
+    assert_eq!(faulted.len(), 5);
     eprintln!(
         "{checked} songs equal to the export and the reference, of them faulting: {faulted:?}"
     );

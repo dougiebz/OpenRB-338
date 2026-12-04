@@ -126,7 +126,8 @@ fn the_mode_defaults_to_note_and_is_kept_in_the_state() {
 }
 
 /// task-300: Options > Output Routing survives a save and a restore, by its stable keys; a state
-/// without it (the released build's, v2026.1118.0919) restores with every box checked.
+/// without it (the released build's, v2026.1118.0919) restores with every box checked; the
+/// Delay boxes (task-364) too, and a state of task-300 (no Delay keys) has them checked.
 #[test]
 fn the_output_routing_is_kept_in_the_state() {
     use orb_engine::frame::OutputRouting;
@@ -134,6 +135,7 @@ fn the_output_routing_is_kept_in_the_state() {
     let a = with_song("full_mix");
     let mut r = OutputRouting::default();
     r.to_mix[1] = false;
+    r.delay_to_mix[1] = false;
     r.to_808[2] = false;
     r.to_909[10] = false;
     a.set_routing(r);
@@ -144,6 +146,8 @@ fn the_output_routing_is_kept_in_the_state() {
         "\"808.lt\":false",
         "\"909.rc\":false",
         "\"808.bd\":true",
+        "\"delay.303-2\":false",
+        "\"delay.808\":true",
     ] {
         assert!(json.contains(key), "{key} in {json:.200}");
     }
@@ -164,6 +168,19 @@ fn the_output_routing_is_kept_in_the_state() {
     assert_eq!(c.routing(), OutputRouting::default());
     assert_eq!(c.main().last_error, None);
     assert_eq!(c.main().doc.song, a.main().doc.song);
+    // a state of task-300: the routing without the Delay keys
+    let mut v: serde_json::Value = serde_json::from_str(&saved.1["orb"]).unwrap();
+    let routing = v["routing"].as_object_mut().unwrap();
+    for id in ["delay.303-1", "delay.303-2", "delay.808", "delay.909"] {
+        routing.remove(id).unwrap();
+    }
+    let mut task300 = saved.clone();
+    task300.1.insert("orb".into(), v.to_string());
+    let d = OrbParams::new();
+    restore(&d, &task300);
+    let mut want = r;
+    want.delay_to_mix = [true; 4];
+    assert_eq!(d.routing(), want);
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::frame::ZeroLength;
 use crate::process::DrumCounters;
 use crate::samples::{COUNT, FIRST_ID, Retired};
 
@@ -120,7 +121,7 @@ fn step_values_and_the_accent() {
     p[ACCENT] = 127;
     // value 1, 2 and 3 on three SIMPLE instruments; 4 never comes from a file; 5 plays nothing
     let mut d = device(p, &[row(&[(AC, 2), (RS, 1), (CP, 2), (CH, 3), (OH, 5)])]);
-    d.step(0, 0, 120_000);
+    d.step(0, 0, 120_000).unwrap();
     // f32(2 * 127 * 0.03125 + 1)
     assert_eq!(d.accent, 8.9375);
     // the last instrument triggered (descending) is RS at value 1: f32(8.9375 * 0.8)
@@ -146,14 +147,14 @@ fn descending_order_lets_the_closed_hihat_choke_the_open_one() {
     p[23] = 127; // closed hi-hat decay: DT[15] = 1, so its m = 1^8
     p[24] = 0; // open hi-hat decay: DT[0]
     let mut d = device(p, &[row(&[(CH, 1), (OH, 1)])]);
-    d.step(0, 0, 120_000);
+    d.step(0, 0, 120_000).unwrap();
     // OH (column 9) triggers first with m = DT[0]; CH (8) then sets it to 0.996f
     assert!(d.simple[SIMPLE_OH].v.active);
     assert_eq!(d.simple[SIMPLE_OH].v.m.to_bits(), 0x3F7E_F9DB);
     assert_eq!(d.simple[SIMPLE_CH].v.m, 1.0);
     // OH alone keeps DT[0]: 1 - 15 * 2.5e-5 accumulated in f64
     let mut d = device(p, &[row(&[(OH, 1)])]);
-    d.step(0, 0, 120_000);
+    d.step(0, 0, 120_000).unwrap();
     assert_eq!(d.simple[SIMPLE_OH].v.m, d.decay[0]);
     assert!((d.decay[0] as f64 - (1.0 - 15.0 * 2.5e-5)).abs() < 1e-7);
 }
@@ -163,7 +164,7 @@ fn closed_hihat_decay_is_dt_to_the_eighth() {
     let mut p = rbs_defaults();
     p[23] = 64; // DT[64 >> 3] = DT[8]
     let mut d = device(p, &[row(&[(CH, 1)])]);
-    d.step(0, 0, 120_000);
+    d.step(0, 0, 120_000).unwrap();
     let x = d.decay[8] as f64;
     assert_eq!(
         d.simple[SIMPLE_CH].v.m,
@@ -180,7 +181,7 @@ fn flam_retriggers_values_above_2_once_past_the_flam_tick() {
     let ps = ProcessState::new();
     // SD flam, BD plain on step 0
     let mut d = device_with(ps.clone(), p, &[row(&[(BD, 1), (SD, 3)])]);
-    d.step(0, 0, 120_000);
+    d.step(0, 0, 120_000).unwrap();
     // 0 + (64 * 120000) / 700000 + 1 = 10 + 1
     assert_eq!(d.flam_tick, 11);
     assert!(d.flam_pending);
@@ -190,20 +191,20 @@ fn flam_retriggers_values_above_2_once_past_the_flam_tick() {
     assert_eq!((c.snare_909, c.bd_909), (1, 1));
     // not past the flam tick yet
     for t in [1, 11] {
-        d.step(t, t, 120_000);
+        d.step(t, t, 120_000).unwrap();
         assert_eq!(ps.drum_counters().snare_909, 1);
     }
     // tick 12 > 11: SD alone retriggers at 1.5
-    d.step(12, 12, 120_000);
+    d.step(12, 12, 120_000).unwrap();
     assert!(!d.flam_pending);
     assert_eq!(d.gain, 1.5);
     let c = ps.drum_counters();
     assert_eq!((c.snare_909, c.bd_909), (2, 1));
     // once only
-    d.step(13, 13, 120_000);
+    d.step(13, 13, 120_000).unwrap();
     assert_eq!(ps.drum_counters().snare_909, 2);
     // the next step arms it again
-    d.step(48, 48, 120_000);
+    d.step(48, 48, 120_000).unwrap();
     assert!(d.flam_pending);
     assert_eq!(d.flam_tick, 59);
 }
@@ -215,11 +216,11 @@ fn flam_interval_0_retriggers_two_ticks_later() {
     let ps = ProcessState::new();
     // step 2 (tick 96)
     let mut d = device_with(ps.clone(), p, &[[0; 12], [0; 12], row(&[(SD, 3)])]);
-    d.step(96, 96, 140_000);
+    d.step(96, 96, 140_000).unwrap();
     assert_eq!(d.flam_tick, 97);
-    d.step(97, 97, 140_000);
+    d.step(97, 97, 140_000).unwrap();
     assert_eq!(ps.drum_counters().snare_909, 1);
-    d.step(98, 98, 140_000);
+    d.step(98, 98, 140_000).unwrap();
     assert_eq!(ps.drum_counters().snare_909, 2);
 }
 
@@ -230,7 +231,7 @@ fn bass_drum_alternates_its_voices_and_picks_the_sample_by_tune() {
     p[BD_ATTACK] = 0;
     let ps = ProcessState::new();
     let mut d = device_with(ps.clone(), p, &[row(&[(BD, 1)]), row(&[(BD, 1)])]);
-    d.step(0, 0, 120_000);
+    d.step(0, 0, 120_000).unwrap();
     // flag 0: voice A plays, B fades with 0.99, the flag becomes 1
     assert!(d.filter[FILTER_BD_A].v.active && !d.filter[FILTER_BD_B].v.active);
     assert_eq!(d.filter[FILTER_BD_B].v.m.to_bits(), 0x3F7D_70A4);
@@ -238,7 +239,7 @@ fn bass_drum_alternates_its_voices_and_picks_the_sample_by_tune() {
     // tune 127 >> 5 = 3: bd4; attack 0: c = C8[0] = 0.92
     assert_eq!(slot_of(&d.filter[FILTER_BD_A].v.sample), 28);
     assert_eq!(d.filter[FILTER_BD_A].c, 0.92);
-    d.step(48, 48, 120_000);
+    d.step(48, 48, 120_000).unwrap();
     assert!(d.filter[FILTER_BD_B].v.active);
     assert_eq!(d.filter[FILTER_BD_A].v.m.to_bits(), 0x3F7D_70A4);
     assert_eq!(ps.drum_counters().bd_909, 0);
@@ -256,7 +257,7 @@ fn snare_follows_seq909_from_the_global_counter() {
         ..Default::default()
     });
     let mut d = device_with(ps.clone(), p, &[row(&[(SD, 1)]), row(&[(SD, 1)])]);
-    d.step(0, 0, 120_000);
+    d.step(0, 0, 120_000).unwrap();
     // 31 + 1 wraps to 0: SEQ909[0] = 0, SDN[0] = 9, slot 34 (sdn1)
     assert_eq!(ps.drum_counters().snare_909, 0);
     assert_eq!(slot_of(&d.dual.v.sample), 31);
@@ -265,7 +266,7 @@ fn snare_follows_seq909_from_the_global_counter() {
     assert_eq!(d.dual.v.hold, 40);
     assert_eq!(d.dual.v.m.to_bits(), 0x3F7F_7CEE);
     assert_eq!(d.dual.g2, 1.0);
-    d.step(48, 48, 120_000);
+    d.step(48, 48, 120_000).unwrap();
     // SEQ909[1] = 1: SDN[1] = 10, slot 35 (sdn2)
     assert_eq!(slot_of(&d.dual.b), 35);
 }
@@ -278,7 +279,7 @@ fn toms_and_cymbals_use_their_kv_and_t909() {
     p[LT_LEVEL + 2] = 127; // DT[15] = 1
     p[CC_LEVEL] = 64;
     let mut d = device(p, &[row(&[(LT, 2), (CC, 2)])]);
-    d.step(0, 0, 120_000);
+    d.step(0, 0, 120_000).unwrap();
     // gain 2.0: ((64 * (64 * 6.2e-5f)) * kv) * 2
     let g = |kv: f32| {
         let x = (((64.0 * (64.0 * LEVEL_SCALE as f64)) * kv as f64) * 2.0) as f32;
@@ -320,7 +321,7 @@ fn set_samples_silences_then_replaces_the_table() {
     p[RS_LEVEL] = 100;
     p[CP_LEVEL] = 100;
     let mut d = device(p, &[row(&[(RS, 1), (CP, 1)]), row(&[(RS, 1)])]);
-    d.step(0, 0, 0);
+    d.step(0, 0, 0).unwrap();
     assert_eq!(d.simple.iter().filter(|v| v.v.active).count(), 2);
     let old = d.samples.clone();
     // resource 1000 + n holds -(n + 1): minus the 909 slot number, minus 1
@@ -335,7 +336,56 @@ fn set_samples_silences_then_replaces_the_table() {
     assert!(Arc::ptr_eq(&d.samples, &new));
     assert!(Arc::ptr_eq(r.sets().next().unwrap(), &old));
     assert_eq!(r.samples().count(), 2);
-    d.step(48, 48, 0);
+    d.step(48, 48, 0).unwrap();
     let rs = d.simple.iter().find(|v| v.v.active).unwrap();
     assert_eq!(slot_of(&rs.v.sample), -(slot::RS as i16) - 1);
+}
+
+/// A length of 0 is the step function's `div` fault (task-337, OB-27), before anything is
+/// stored.
+#[test]
+fn a_zero_length_faults_before_any_store() {
+    let mut d = device(DEFAULT_PARAMS, &[]);
+    d.patterns[1] = 0;
+    let before = (d.live, d.last_pos, d.wrapped);
+    assert_eq!(d.step(0, 0, 120_000), Err(ZeroLength { pattern: 0 }));
+    assert_eq!((d.live, d.last_pos, d.wrapped), before);
+}
+
+/// A step past the 16th reads the bytes after its pattern (task-337, OB-27): step 16 is the
+/// next pattern's header (AC = its shuffle flag, BD = its length) and its step 0 two bytes off;
+/// after pattern 31 the live block (`+0x1891`), then 0.
+#[test]
+fn steps_past_the_16th_read_after_the_pattern() {
+    let mut d = device(DEFAULT_PARAMS, &[]);
+    let row = |d: &Tr909, p: usize, s: usize| -> [u8; 12] {
+        std::array::from_fn(|i| d.object_byte(p * PATTERN_LEN + 2 + 12 * s + i))
+    };
+    d.patterns[PATTERN_LEN + 2] = 3;
+    assert_eq!(row(&d, 0, 16), [0, 16, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let l = d.live;
+    assert_eq!(row(&d, 31, 16)[..], l[..12]);
+    assert_eq!(row(&d, 31, 17)[..], l[12..24]);
+    let r = row(&d, 31, 18);
+    assert_eq!(r[..l.len() - 24], l[24..]);
+    assert!(r[l.len() - 24..].iter().all(|&b| b == 0));
+    assert_eq!(row(&d, 31, 19), [0; 12]);
+}
+
+/// A pattern number above 31 (a song file's pattern byte, OB-29, task-341) reads its header
+/// past the 32 patterns as the step function does: pattern 32's is the first two bytes of the
+/// live block, from 33 on the zeros past it (task-339 A), a length of 0 and so the step's
+/// divide error.
+#[test]
+fn pattern_numbers_past_31_read_after_the_patterns() {
+    let mut d = device(DEFAULT_PARAMS, &[]);
+    d.patterns[PATTERN_LEN * 31 + 1] = 9;
+    assert_eq!(d.header(31), [0, 9]);
+    let l = d.live;
+    assert_eq!(d.header(32), [l[0], l[1]]);
+    for p in [33, 128, 255] {
+        assert_eq!(d.header(p), [0, 0], "pattern {p}");
+        d.cur_pattern = p;
+        assert_eq!(d.step(0, 0, 120_000), Err(ZeroLength { pattern: p }));
+    }
 }

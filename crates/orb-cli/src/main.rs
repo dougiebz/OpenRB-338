@@ -12,6 +12,7 @@
 //! orb-play's own exit code otherwise (1 or 2 as above; 130 after a second Ctrl+C).
 
 mod compare;
+mod levels;
 mod modcmd;
 
 use std::path::{Path, PathBuf};
@@ -30,7 +31,12 @@ use orb_engine::song::{MAX_TICK, TICKS_PER_BAR};
     // Without it clap takes the usage name from argv[0], so Windows says "orb.exe".
     bin_name = "orb",
     about = "ReBirth RB-338 engine reimplementation",
-    // `orb help` is ours: it also prints the guides (`orb help song-json`)
+    after_help = concat!(
+        "The guides:\n",
+        "  orb help song-json   The JSON format of songs (orb to-json, orb from-json)\n",
+        "  orb help composing   How to write a song that sounds good, and check it",
+    ),
+    // `orb help` is ours: it also prints the guides (`orb help song-json`, `orb help composing`)
     disable_help_subcommand = true
 )]
 struct Cli {
@@ -95,16 +101,18 @@ enum Cmd {
     /// Print a song's metadata, as File > Info of the UI shows it: the format and version, the
     /// window title, the more text, the web page, the copyright, the mod and where it resolves
     /// (the built-in kit, a file of the mod folder, missing, or not checked), the tempo, the
-    /// shuffle, the mode (song or pattern), the loop (start bar and length in bars) and the
-    /// synth sound. Reads RBS 4.x files and ReBirth 1.x MIDI-file songs. One `Label: value`
-    /// per line; a text of several lines is indented below its label.
+    /// shuffle, the mode (song or pattern), the loop (from and to, as song positions, and its
+    /// length in bars) and the synth sound. Reads RBS 4.x files and ReBirth 1.x MIDI-file songs.
+    /// One `Label: value` per line; a text of several lines is indented below its label.
     ///
     /// `--json` prints one object with stable keys: file, format ("rbs" or "rb1x"), version,
     /// title, text, web_page, copyright, mod_name, mod_resolution ("builtin", "file", "missing"
     /// or "not_checked"), mod_file (path or null), mod_web, mod_ftp, tempo_bpm, shuffle, mode
-    /// ("song" or "pattern"), loop_on, loop_start_bar, loop_bars (bars counted from 0, as in
-    /// render --range), synth_sound ("vintage" or "rebirth2"), last_event_bar (the 1-based bar
-    /// of the latest track event, null when there are none) and last_event_tick.
+    /// ("song" or "pattern"), loop_on, loop_start and loop_end (the loop as song positions,
+    /// "bar.step" counted from 1 as in the song JSON, "1.1" and "89.1"; the end is exclusive),
+    /// loop_bars (its length in bars), synth_sound ("vintage" or "rebirth2"), last_event (the
+    /// position of the latest track event, "87.4", null when there are none) and
+    /// last_event_tick (its tick, 768 a bar).
     ///
     /// An .rbs song has no length field: the original plays to the end of bar 999 (tick
     /// 767231, 0x1001F484) unless the loop is on, so "Last event" is the nearest thing to the
@@ -117,6 +125,68 @@ enum Cmd {
         /// ORB_MOD_DIR environment variable). With neither, the mod is "not checked".
         #[arg(long, value_name = "DIR")]
         mod_dir: Option<PathBuf>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Measure a song or a render per bar, for checking a mix without listening. A song (.rbs) is
+    /// rendered first, as orb render does (the same options for mods); a render (.wav or .flac,
+    /// 16-bit stereo, 44.1 kHz only) is read, and needs --tempo.
+    ///
+    /// Per bar, one line: the peak and the RMS in dBFS (0 is full scale), the brightness ("bright",
+    /// the frequency of a sine wave as steep as the bar's sound: a closed filter brings it down,
+    /// an open one up; read it on a --solo render), and a mark: "silent" when the peak stays below
+    /// -60 dBFS, "CLIPS" when it reaches full scale. Each bar is measured from 64 frames before
+    /// its start, because hits start up to 63 frames before their time; the bar before an entry
+    /// still reads "silent". The RMS and the peak are over both channels, the brightness is of the
+    /// left one.
+    ///
+    /// Bars are song positions counted from 1, as in the song JSON and orb info: a song's first
+    /// bar is its loop's start (with --range 8:12, which renders as orb render does, from a fresh
+    /// engine, the lines are the bars 9 to 12); the first bar of a WAV or FLAC is 1.
+    ///
+    /// --steps adds the RMS in dBFS of each 16th of the bar: the rhythm of a filter, an echo
+    /// between the notes. --solo CHANNEL renders with the other three channels off (the same as
+    /// their switches off in "mixer"): 303-1, 303-2, 808 or 909. --sections 1:8,9:24 prints one
+    /// line per range of bars (both ends included, as printed) in place of the bars: the peak,
+    /// RMS and brightness over the whole range (not with --steps).
+    ///
+    /// --json prints one object: input, tempo_bpm and "bars" (or "sections") whose entries have
+    /// bar (or first and last), peak_db, rms_db (null for digital silence), bright_hz, mark
+    /// (null, "silent" or "CLIPS") and, with --steps, steps_db (16 values).
+    Levels {
+        /// The song (.rbs) or the render (.wav or .flac).
+        input: PathBuf,
+        /// Render the bars START:END of the song, as in render: counted from 0, END exclusive,
+        /// so 8:12 measures the bars 9 to 12. Songs only.
+        #[arg(long, value_name = "START:END")]
+        range: Option<String>,
+        /// Add the RMS of each 16th of the bar.
+        #[arg(long)]
+        steps: bool,
+        /// Render one machine alone: 303-1, 303-2, 808 or 909. Songs only.
+        #[arg(long, value_name = "CHANNEL")]
+        solo: Option<String>,
+        /// One summary line per range of bars, FIRST:LAST (both included, counted from 1),
+        /// separated by commas: 1:8,9:24.
+        #[arg(long, value_name = "A:B,...")]
+        sections: Option<String>,
+        /// The tempo in BPM, 1 to 1000, which a WAV or a FLAC needs; a song has its own and
+        /// refuses it.
+        #[arg(long, value_name = "BPM")]
+        tempo: Option<f64>,
+        /// The initial-state preset, as in render.
+        #[arg(long, default_value_t = 9088, value_name = "N")]
+        idle_blocks: u32,
+        /// As in render: the folder of .rbm mods the song's mod is looked up in.
+        #[arg(long, value_name = "DIR")]
+        mod_dir: Option<PathBuf>,
+        /// As in render: use this .rbm mod whatever mod the song names.
+        #[arg(long = "mod", value_name = "FILE")]
+        mod_file: Option<PathBuf>,
+        /// As in render: render with the built-in kit when the song's mod is not found.
+        #[arg(long)]
+        standard_kit: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -195,16 +265,16 @@ enum Cmd {
     /// repository's root (they start with the folder's own name, `songs/` or `mods/`), so
     /// `raw_base` + path is the URL.
     ///
-    /// Top-level keys: format ("orb-web-index"), version (1), songs_repo and mods_repo
+    /// Top-level keys: format ("orb-web-index"), version (2), songs_repo and mods_repo
     /// (name, commit, raw_base; null without --songs-commit / --mods-commit), mods_dir,
     /// song_dirs, song_columns, songs, mod_columns, mods. A table's rows are arrays in the order
     /// of its columns: songs dir (index in song_dirs), file, size, sha256 (base64url), error
     /// (null, or why orb cannot read the song, and then the rest is null), format, version,
-    /// title, mod_name, tempo_bpm, last_event_bar and mod_variants (indexes in mods of every mod
-    /// whose INFO name matches, ignoring ASCII case, in orb's order: the bytes of the file
-    /// name); mods file, size, sha256, name (INFO name, null when it has none or is no mod),
-    /// recrypted (0 or 1) and error. Mods are read in the top level of the folder only, as orb
-    /// does; songs in all folders below. docs/web.md section 8.
+    /// title, mod_name, tempo_bpm, mode, loop_on, loop_bars and mod_variants (indexes in mods of
+    /// every mod whose INFO name matches, ignoring ASCII case, in orb's order: the bytes of the
+    /// file name); mods file, size, sha256, name (INFO name, null when it has none or is no
+    /// mod), recrypted (0 or 1) and error. Mods are read in the top level of the folder only,
+    /// as orb does; songs in all folders below. docs/web.md section 8.
     // a developer tool (task-137): not in `orb --help`, still works
     #[command(hide = true)]
     WebIndex {
@@ -250,6 +320,15 @@ enum Cmd {
             required_unless_present_any = ["write_songs_part", "write_mods_part"]
         )]
         output: Option<PathBuf>,
+        /// Also write the index in format 1 (the layout of before task-338: version 1, no mode,
+        /// loop_on, loop_start_bar and loop_bars columns) to FILE, for the web apps deployed
+        /// earlier (task-346).
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with_all = ["write_songs_part", "write_mods_part"]
+        )]
+        output_v1: Option<PathBuf>,
     },
     /// Work with .rbm mods: recrypt, unpack, pack and pack-standard.
     #[command(name = "mod", subcommand)]
@@ -257,14 +336,18 @@ enum Cmd {
     /// Print this message or the help of the given subcommand(s)
     Help {
         /// A command (`orb help render`, `orb help mod pack`) or a guide: song-json, the JSON
-        /// format of `orb to-json` and `orb from-json`.
+        /// format of `orb to-json` and `orb from-json`; composing, how to write a song that
+        /// sounds good and check it.
         #[arg(value_name = "COMMAND")]
         topic: Vec<String>,
     },
 }
 
 /// The guides `orb help GUIDE` prints.
-const GUIDES: [(&str, &str); 1] = [("song-json", include_str!("../../../docs/song_json.md"))];
+const GUIDES: [(&str, &str); 2] = [
+    ("song-json", include_str!("../../../docs/song_json.md")),
+    ("composing", include_str!("../../../docs/composing.md")),
+];
 
 /// `orb help [TOPIC]`: a guide, or what `orb [COMMAND...] --help` prints.
 fn help(topic: &[String]) -> Result<(), Fail> {
@@ -429,6 +512,40 @@ fn main() -> ExitCode {
             json,
         )
         .map(|out| print!("{out}")),
+        Cmd::Levels {
+            input,
+            range,
+            steps,
+            solo,
+            sections,
+            tempo,
+            idle_blocks,
+            mod_dir,
+            mod_file,
+            standard_kit,
+            json,
+        } => range
+            .as_deref()
+            .map(parse_range)
+            .transpose()
+            .and_then(|range| {
+                levels::run(&levels::Args {
+                    input,
+                    range,
+                    steps,
+                    solo,
+                    sections,
+                    tempo,
+                    idle_blocks,
+                    mods: ModOpts {
+                        mod_file,
+                        mod_dir,
+                        standard_kit,
+                    },
+                    json,
+                })
+            })
+            .map(|out| print!("{out}")),
         Cmd::ToJson { input, output } => {
             orb_cli::songjson::to_json(&input).and_then(|text| match output {
                 Some(o) => orb_cli::fs::write(&o, text.as_bytes())
@@ -492,6 +609,7 @@ fn main() -> ExitCode {
             write_songs_part,
             write_mods_part,
             output,
+            output_v1,
         } => web_index(
             songs,
             mods,
@@ -499,7 +617,7 @@ fn main() -> ExitCode {
             mods_part,
             (write_songs_part, write_mods_part),
             (songs_commit, mods_commit),
-            output,
+            (output, output_v1),
         ),
         Cmd::Mod(ModCmd::Recrypt {
             inputs,
@@ -811,7 +929,7 @@ fn web_index(
     mods_part: Option<PathBuf>,
     write: (Option<PathBuf>, Option<PathBuf>),
     commits: (Option<String>, Option<String>),
-    output: Option<PathBuf>,
+    output: (Option<PathBuf>, Option<PathBuf>),
 ) -> Result<(), Fail> {
     use orb_cli::webindex::{self, Source};
     let put = |path: &PathBuf, text: String| {
@@ -834,12 +952,19 @@ fn web_index(
             (None, None) => unreachable!("clap requires one"),
         }
     }
-    let out = webindex::build(&webindex::Options {
+    let opts = webindex::Options {
         songs: source(&songs, &songs_part),
         mods: source(&mods, &mods_part),
         songs_commit: commits.0.as_deref(),
         mods_commit: commits.1.as_deref(),
-    })?;
-    let output = output.expect("clap requires --output");
-    put(&output, out)
+    };
+    let out = match &output.1 {
+        Some(v1) => {
+            let (v2, text1) = webindex::build_both(&opts)?;
+            put(v1, text1)?;
+            v2
+        }
+        None => webindex::build(&opts)?,
+    };
+    put(&output.0.expect("clap requires --output"), out)
 }

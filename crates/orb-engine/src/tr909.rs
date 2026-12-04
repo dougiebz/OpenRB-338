@@ -26,7 +26,7 @@ use std::sync::Arc;
 use crate::drums::{DrumOutput, Dual, Filter, Pitched, Simple, VoiceMut, render_split};
 use crate::frame::{
     Block, BlockContext, ChannelDevice, Gate, GateClock, SongDevice, Sounding, Split, StepLog,
-    StepRecord, gate_arm,
+    StepRecord, ZeroLength, gate_arm,
 };
 use crate::process::ProcessState;
 use crate::samples::{Retired, Sample, SampleSet};
@@ -517,9 +517,29 @@ impl Tr909 {
         }
     }
 
+    #[cfg(test)]
     fn pattern(&self, p: u8) -> &[u8] {
         let at = p as usize * PATTERN_LEN;
         &self.patterns[at..at + PATTERN_LEN]
+    }
+
+    /// The header (shuffle flag, length) of pattern `p`, 0..255, read as the step function reads
+    /// it ([`Self::object_byte`]): a pattern number above 31 reads past the 32 patterns (OB-29).
+    fn header(&self, p: u8) -> [u8; 2] {
+        let at = p as usize * PATTERN_LEN;
+        [self.object_byte(at), self.object_byte(at + 1)]
+    }
+
+    /// The byte at `off` from the patterns' start (`+0x51`) as the step function reads it,
+    /// with no bound (OB-27, task-337): the 32 patterns, then the live block (`+0x1891`, laid
+    /// out as [`Self::live`]), then 0. Past the live block the original reads the panel's
+    /// changed flags (`+0x18B2`) and the object's run-time state, which orb does not hold
+    /// (task-339, option A: a deviation [G]).
+    fn object_byte(&self, off: usize) -> u8 {
+        match off.checked_sub(self.patterns.len()) {
+            None => self.patterns[off],
+            Some(i) => self.live.get(i).copied().unwrap_or(0),
+        }
     }
 
     /// The sample in slot `n`.
@@ -531,9 +551,10 @@ impl Tr909 {
         768 * (now / 768)
     }
 
-    /// `DT[(d << 4) >> 7]`, the index the triggers compute from a decay byte.
+    /// `DT[(d << 4) >> 7]`, the index the triggers compute from a decay byte, with no bound
+    /// (0x1002D8E3, 0x1002DADD, 0x1002DC00); a byte above 127 is clamped to 127 (OB-29).
     fn dt(&self, d: u8) -> f32 {
-        self.decay[((d as usize) << 4) >> 7]
+        self.decay[((d.min(127) as usize) << 4) >> 7]
     }
 
     /// Instrument `i` (the switches at 0x1002AD2D, 0x1002B03C and 0x1002B359, cases 1..11) at
@@ -622,8 +643,9 @@ impl Tr909 {
         let l = level as f64;
         let g = st(((l * (l * LEVEL_SCALE as f64)) * kv as f64) * self.gain as f64);
         let m = self.dt(decay);
-        // `mov dx, word_1014E54C[eax*2]`
-        let step = self.tom_step[tune as usize & 127] as u32;
+        // 0x1002DAFB `mov dx, word_1014E54C[eax*2]`, the byte unmasked (128..255 would read DT
+        // and on): clamped to 127 (OB-29, task-340 A)
+        let step = self.tom_step[tune.min(127) as usize] as u32;
         let s = self.sample(sample);
         self.pitched[voice].trigger(s, g, m, 0, step);
     }
@@ -645,8 +667,8 @@ impl Tr909 {
         };
         let l = level as f64;
         let x = (l * (l * K as f64)) * K as f64;
-        // 0x1002DBBC: `(attack << 3) >> 7`
-        let c = TR909_BD_ATTACK[((attack as usize) << 3) >> 7];
+        // 0x1002DBBC: `(attack << 3) >> 7`, no bound: a byte above 127 is clamped (OB-29)
+        let c = TR909_BD_ATTACK[((attack.min(127) as usize) << 3) >> 7];
         let g = st((x * self.gain as f64) * (ONE - c as f64));
         let m = self.dt(decay);
         let s = self.sample(sample);
@@ -660,7 +682,8 @@ impl Tr909 {
         let g2 = st(snappy as f64 * SNAPPY_SCALE as f64);
         let l = level as f64;
         let g1 = st(((l * (l * K as f64)) * K as f64) * self.gain as f64);
-        let a = slot::BD1 + TR909_SD_SAMPLE[((tune as usize) * 5) >> 7] as usize;
+        // 0x1002DCCD `SD[(tune*5) >> 7]`, no bound: clamped to 127 (OB-29)
+        let a = slot::BD1 + TR909_SD_SAMPLE[((tune.min(127) as usize) * 5) >> 7] as usize;
         let c = self.process.next_snare_909();
         let b = slot::BD1 + TR909_SD_NOISE_SAMPLE[TR909_SD_NOISE_SEQ[c as usize] as usize] as usize;
         let (sa, sb) = (self.sample(a), self.sample(b));
@@ -689,23 +712,21 @@ impl SongDevice for Tr909 {
     }
 
     /// Slot 1, 0x1002AAC0.
-    fn step(&mut self, tick: i32, shuffled: i32, tempo: i32) {
+    fn step(&mut self, tick: i32, shuffled: i32, tempo: i32) -> Result<(), ZeroLength> {
         if self.pattern_gate.closed() {
             // not in the original (task-218): a closed gate does not step
-            return;
+            return Ok(());
         }
         let pat = self.cur_pattern;
-        let (shuffle, len) = {
-            let p = self.pattern(pat);
-            (p[0], p[1])
-        };
+        // the header of a pattern 0..255 (the byte at `cur_pattern`, unbounded)
+        let head = pat as usize * PATTERN_LEN;
+        let (shuffle, len) = (self.object_byte(head), self.object_byte(head + 1));
         let t = if shuffle != 0 { shuffled } else { tick };
         let base = if self.song_mode { self.pat_start } else { 0 };
         let period = 48 * len as u32;
         if period == 0 {
-            // not as the original (OB-27, task-337): its `div` at 0x1002AB49 faults here
-            // (a divide error) on every call; orb skips the step
-            return;
+            // 0x1002AB49: `div` by zero, a divide error before anything is stored (OB-27)
+            return Err(ZeroLength { pattern: pat });
         }
         // 0x1002AB49: unsigned (t - base) % (48*len); the step is the signed quotient by 48
         let v = (t.wrapping_sub(base) as u32 % period) as i32;
@@ -719,7 +740,7 @@ impl SongDevice for Tr909 {
             // 0x1002AB87: the same step: only an armed flam whose tick has passed (the
             // unshuffled tick, signed) goes on
             if !(self.flam_pending && tick > self.flam_tick) {
-                return;
+                return Ok(());
             }
             self.flam_pending = false;
             true
@@ -748,15 +769,12 @@ impl SongDevice for Tr909 {
         };
         // 0x1002AC74
         if self.enabled == 0 {
-            return;
+            return Ok(());
         }
-        let at = 2 + 12 * step as usize;
-        let row: [u8; 12] = {
-            let p = self.pattern(pat);
-            // a step past the 16th (a length of 17..255) reads zeros, no hit; the original
-            // reads the bytes after the pattern (OB-27, task-337)
-            std::array::from_fn(|i| p.get(at + i).copied().unwrap_or(0))
-        };
+        // 0x1002AC98: pattern + 2 + 12*step, unbounded: a step past the 16th (a length of 17..255)
+        // reads the bytes after the pattern (OB-27)
+        let at = pat as usize * PATTERN_LEN + 2 + 12 * step as usize;
+        let row: [u8; 12] = std::array::from_fn(|i| self.object_byte(at + i));
         if !flam {
             self.step_log.begin(tick);
             self.step_log.played(&row, false);
@@ -781,6 +799,7 @@ impl SongDevice for Tr909 {
             self.gain = st(self.accent as f64 * k);
             self.trigger(i);
         }
+        Ok(())
     }
 
     /// Slot 2, 0x1002B670: the argument is not read; the bar of the song's position, the
@@ -942,12 +961,14 @@ impl ChannelDevice for Tr909 {
             // `Frame::block`'s)
             self.relocate(c.now, c.now);
             let base = if self.song_mode { self.pat_start } else { 0 };
-            match gate_arm(self.pattern(self.cur_pattern), base, c) {
+            match gate_arm(&self.header(self.cur_pattern), base, c) {
                 // the step triggers, its flam state anew
                 Ok(()) => {
                     self.wrapped = true;
                     if c.playing {
-                        self.step(c.now, c.shuffled, c.tempo);
+                        // a length of 0 changes nothing (the original's step faults before any
+                        // store; the gate is not in the original)
+                        let _ = self.step(c.now, c.shuffled, c.tempo);
                     }
                 }
                 Err(v) => {

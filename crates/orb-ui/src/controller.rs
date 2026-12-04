@@ -12,6 +12,7 @@ use egui::{Key, Pos2, Response, Sense, Ui};
 use crate::app::{App, View};
 use crate::behavior;
 use crate::keys::{self, Action};
+use crate::model::Panel;
 use crate::skin::{Ctl, Layout};
 
 /// Per-control gesture state, kept in egui's memory.
@@ -79,6 +80,145 @@ fn first_press(ui: &Ui, p: Placed, r: &Response) -> bool {
     g.down = down;
     ui.data_mut(|d| d.insert_temp(id, g));
     first
+}
+
+/// What a control's input reads beside the panel: whether a computer key holds the control (the
+/// main window's keyboard), and the value a double click resets a knob to.
+pub(crate) struct Aux<'a> {
+    pub key_held: &'a dyn Fn(&str) -> bool,
+    pub knob_default: &'a dyn Fn(&str) -> Option<u8>,
+}
+
+/// One control's input on `panel` (the control `c`, its place `n` in the layout): whether it
+/// shows pressed, and the response of a clickable kind (a grid's, which the main window's
+/// pattern drag-out reads). Shared by the main window's panel and the effect plugins' sections
+/// (task-351, [`crate::fx_view`]).
+pub(crate) fn control_input(
+    panel: &mut Panel,
+    ui: &mut Ui,
+    view: &View,
+    c: &Ctl,
+    n: usize,
+    now: f64,
+    aux: &Aux,
+) -> (bool, Option<Response>) {
+    let p = Placed { c, n };
+    match c.kind.as_str() {
+        // display only; the 808's mod window takes no input of its own (its press gives the
+        // row the focus, as any press in a row does)
+        "area" | "steps" | "display" | "led" | "meter" | "modview" => (false, None),
+        "knob" => {
+            knob(panel, ui, view, p, aux);
+            (false, None)
+        }
+        "fader" => {
+            fader(panel, ui, view, p);
+            (false, None)
+        }
+        kind => {
+            let r = hit(ui, p, view);
+            let down = r.is_pointer_button_down_on() || (aux.key_held)(&c.id);
+            match kind {
+                "repeat" | "wind" => repeat(panel, ui, p, &r),
+                "switch" | "toggle" | "radio" | "trigger" | "grid" => {
+                    if first_press(ui, p, &r) {
+                        panel.press(&c.id, now);
+                    }
+                }
+                // A click anywhere on a two-position switch flips the position it shows.
+                "hswitch" | "vswitch" if first_press(ui, p, &r) => {
+                    let v = 1 - panel.switch_position(&c.id);
+                    panel.set_switch(&c.id, v);
+                }
+                _ => {}
+            }
+            (down, Some(r))
+        }
+    }
+}
+
+/// Repeat and wind buttons: one step at mouse down, then the held-button schedule.
+fn repeat(panel: &mut Panel, ui: &Ui, p: Placed, r: &Response) {
+    let c = p.c;
+    let (id, mut g) = gesture(ui, p);
+    let down = r.is_pointer_button_down_on();
+    let time = ui.input(|i| i.time);
+    if down && !g.down {
+        g.t0 = time;
+        g.taken = 0;
+    }
+    g.down = down;
+    if down {
+        let t = ((time - g.t0) * 1000.0) as u32;
+        let total = 1 + behavior::repeat_extra_steps(t);
+        while g.taken < total {
+            panel.arrow(&c.id);
+            g.taken += 1;
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+    }
+    ui.data_mut(|d| d.insert_temp(id, g));
+}
+
+/// A knob: a vertical drag over the skin's `span` for the full range (5 times with Shift
+/// held at mouse down), no jump; a double click resets it.
+fn knob(panel: &mut Panel, ui: &mut Ui, view: &View, placed: Placed, aux: &Aux) {
+    let c = placed.c;
+    let r = hit(ui, placed, view);
+    let (id, mut g) = gesture(ui, placed);
+    let down = r.is_pointer_button_down_on();
+    if r.hovered() || down {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    if down {
+        panel.held = Some(c.id.clone());
+        if !g.down {
+            // Mouse down grabs the knob where it is (no jump); Shift now means fine.
+            g.p0 = panel.knob(&c.id);
+            g.y0 = press_origin(ui, view).map_or(0.0, |p| p.y);
+            g.fine = ui.input(|i| i.modifiers.shift);
+        }
+        if let Some(p) = pointer(ui, view) {
+            let v = behavior::knob_drag(g.p0, g.y0, p.y, c.knob_span(), g.fine);
+            panel.set_knob(&c.id, v);
+        }
+    }
+    g.down = down;
+    ui.data_mut(|d| d.insert_temp(id, g));
+    // A double click sets the knob to its value in a new empty song (docs/ui_spec.md
+    // section 2); the demo panel has no link and no such song.
+    if r.double_clicked()
+        && let Some(v) = (aux.knob_default)(&c.id)
+    {
+        panel.set_knob(&c.id, behavior::knob_from_engine(v as i32));
+    }
+}
+
+/// A fader: a press off the handle jumps the handle's center to the pointer, then the
+/// handle follows the drag (the skin's track and handle).
+fn fader(panel: &mut Panel, ui: &mut Ui, view: &View, placed: Placed) {
+    let c = placed.c;
+    let r = hit(ui, placed, view);
+    let (id, mut g) = gesture(ui, placed);
+    let f = c.fader();
+    let down = r.is_pointer_button_down_on();
+    if down {
+        panel.held = Some(c.id.clone());
+        if !g.down {
+            let y = press_origin(ui, view).map_or(0.0, |p| p.y) - c.y;
+            let p = panel.fader(&c.id);
+            if !behavior::fader_on_handle(p, y, &f) {
+                panel.set_fader(&c.id, behavior::fader_jump(y, &f));
+            }
+            g.p0 = panel.fader(&c.id);
+            g.y0 = y + c.y;
+        }
+        if let Some(p) = pointer(ui, view) {
+            panel.set_fader(&c.id, behavior::fader_drag(g.p0, g.y0, p.y, &f));
+        }
+    }
+    g.down = down;
+    ui.data_mut(|d| d.insert_temp(id, g));
 }
 
 impl App {
@@ -226,129 +366,22 @@ impl App {
 
     /// One control's input; whether it shows pressed.
     fn control(&mut self, ui: &mut Ui, view: &View, p: Placed, now: f64) -> bool {
-        let c = p.c;
-        match c.kind.as_str() {
-            // display only; the 808's mod window takes no input of its own (its press gives the
-            // row the focus, as any press in a row does)
-            "area" | "steps" | "display" | "led" | "meter" | "modview" => false,
-            "knob" => {
-                self.knob(ui, view, p);
-                false
-            }
-            "fader" => {
-                self.fader(ui, view, p);
-                false
-            }
-            kind => {
-                let r = hit(ui, p, view);
-                let down = r.is_pointer_button_down_on() || self.key_held(&c.id);
-                match kind {
-                    "repeat" | "wind" => self.repeat(ui, p, &r),
-                    "switch" | "toggle" | "radio" | "trigger" | "grid" => {
-                        if first_press(ui, p, &r) {
-                            self.panel.press(&c.id, now);
-                        }
-                        // a plugin's pattern drag-out (task-203); nothing in the standalone app
-                        if kind == "grid" {
-                            self.drag_out(ui, c, &r);
-                        }
-                    }
-                    // A click anywhere on a two-position switch flips the position it shows.
-                    "hswitch" | "vswitch" if first_press(ui, p, &r) => {
-                        let v = 1 - self.panel.switch_position(&c.id);
-                        self.panel.set_switch(&c.id, v);
-                    }
-                    _ => {}
-                }
-                down
-            }
-        }
-    }
-
-    /// Repeat and wind buttons: one step at mouse down, then the held-button schedule.
-    fn repeat(&mut self, ui: &Ui, p: Placed, r: &Response) {
-        let c = p.c;
-        let (id, mut g) = gesture(ui, p);
-        let down = r.is_pointer_button_down_on();
-        let time = ui.input(|i| i.time);
-        if down && !g.down {
-            g.t0 = time;
-            g.taken = 0;
-        }
-        g.down = down;
-        if down {
-            let t = ((time - g.t0) * 1000.0) as u32;
-            let total = 1 + behavior::repeat_extra_steps(t);
-            while g.taken < total {
-                self.panel.arrow(&c.id);
-                g.taken += 1;
-            }
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
-        }
-        ui.data_mut(|d| d.insert_temp(id, g));
-    }
-
-    /// A knob: a vertical drag over the skin's `span` for the full range (5 times with Shift
-    /// held at mouse down), no jump; a double click resets it.
-    fn knob(&mut self, ui: &mut Ui, view: &View, placed: Placed) {
-        let c = placed.c;
-        let r = hit(ui, placed, view);
-        let (id, mut g) = gesture(ui, placed);
-        let down = r.is_pointer_button_down_on();
-        if r.hovered() || down {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        }
-        if down {
-            self.panel.held = Some(c.id.clone());
-            if !g.down {
-                // Mouse down grabs the knob where it is (no jump); Shift now means fine.
-                g.p0 = self.panel.knob(&c.id);
-                g.y0 = press_origin(ui, view).map_or(0.0, |p| p.y);
-                g.fine = ui.input(|i| i.modifiers.shift);
-            }
-            if let Some(p) = pointer(ui, view) {
-                let v = behavior::knob_drag(g.p0, g.y0, p.y, c.knob_span(), g.fine);
-                self.panel.set_knob(&c.id, v);
-            }
-        }
-        g.down = down;
-        ui.data_mut(|d| d.insert_temp(id, g));
-        // A double click sets the knob to its value in a new empty song (docs/ui_spec.md
-        // section 2); the demo panel has no link and no such song.
-        if r.double_clicked()
-            && let Some(v) = self.link.as_ref().and_then(|l| l.knob_default(&c.id))
+        let holds = &self.holds;
+        let link = &self.link;
+        let key_held = |id: &str| holds.iter().any(|h| h.id.as_deref() == Some(id));
+        let knob_default = |id: &str| link.as_ref().and_then(|l| l.knob_default(id));
+        let aux = Aux {
+            key_held: &key_held,
+            knob_default: &knob_default,
+        };
+        let (down, r) = control_input(&mut self.panel, ui, view, p.c, p.n, now, &aux);
+        // a plugin's pattern drag-out (task-203); nothing in the standalone app
+        if let Some(r) = r
+            && p.c.kind == "grid"
         {
-            self.panel
-                .set_knob(&c.id, behavior::knob_from_engine(v as i32));
+            self.drag_out(ui, p.c, &r);
         }
-    }
-
-    /// A fader: a press off the handle jumps the handle's center to the pointer, then the
-    /// handle follows the drag (the skin's track and handle).
-    fn fader(&mut self, ui: &mut Ui, view: &View, placed: Placed) {
-        let c = placed.c;
-        let r = hit(ui, placed, view);
-        let (id, mut g) = gesture(ui, placed);
-        let f = c.fader();
-        let down = r.is_pointer_button_down_on();
-        if down {
-            self.panel.held = Some(c.id.clone());
-            if !g.down {
-                let y = press_origin(ui, view).map_or(0.0, |p| p.y) - c.y;
-                let p = self.panel.fader(&c.id);
-                if !behavior::fader_on_handle(p, y, &f) {
-                    self.panel.set_fader(&c.id, behavior::fader_jump(y, &f));
-                }
-                g.p0 = self.panel.fader(&c.id);
-                g.y0 = y + c.y;
-            }
-            if let Some(p) = pointer(ui, view) {
-                self.panel
-                    .set_fader(&c.id, behavior::fader_drag(g.p0, g.y0, p.y, &f));
-            }
-        }
-        g.down = down;
-        ui.data_mut(|d| d.insert_temp(id, g));
+        down
     }
 
     /// The step strips of the two drum machines: press sets the step to the opposite (808)

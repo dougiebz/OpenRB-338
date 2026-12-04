@@ -199,7 +199,7 @@ fn every_corpus_song_loads_the_same_from_its_image() {
             n += 1;
         }
     }
-    assert_eq!(n, 164);
+    assert_eq!(n, 176);
 }
 
 /// A loaded song waits behind a playing one, and Play switches to it, as natively.
@@ -466,4 +466,50 @@ fn a_stop_while_the_worklet_is_gone() {
         old.tick - old.tick % 768,
         "stopped at the start of its bar"
     );
+}
+
+/// Task-355 review: after a new worklet the generations of the snapshots go on from the old
+/// worklet's, and so does `next_generation` of a waiting song the new worklet starts: it equals
+/// the generation of the tracks the worklet publishes for that song.
+#[test]
+fn a_waiting_song_started_by_a_new_worklet_has_the_offset_generation() {
+    let mut p = Pair::new();
+    let s = diag("808_bass");
+    let e = p.web.build(&s, Some(samples())).unwrap();
+    assert!(p.web.send(Command::Load(e)).is_ok());
+    assert!(p.web.send(Command::Play).is_ok());
+    p.render_web(8 * 20);
+    let old = *p.web.snapshot();
+    let host = Arc::new(Mutex::new(Host::new(44_100)));
+    let then = p
+        .web
+        .reconnect(Box::new(Loopback(host.clone())), Some(samples()));
+    let e = p.web.build(&s, Some(samples())).unwrap();
+    assert!(p.web.send(Command::Load(e)).is_ok());
+    drop(then);
+    let n = p.web.build(&diag("303_slide"), Some(samples())).unwrap();
+    for c in [
+        Command::LoopStart(0),
+        Command::LoopEnd(768),
+        Command::LoopOn(true),
+        Command::StopAtLoopEnd(true),
+        Command::Next { id: 5, song: n },
+        Command::Play,
+    ] {
+        assert!(p.web.send(c).is_ok());
+    }
+    let mut quanta = 0;
+    while p.web.snapshot().next_started != 5 {
+        host.lock().unwrap().render(QUANTUM);
+        quanta += 1;
+        assert!(quanta < 8 * 400, "the waiting song did not start");
+    }
+    host.lock().unwrap().render(8 * QUANTUM);
+    let new = *p.web.snapshot();
+    assert!(
+        new.next_generation > old.generation,
+        "{new:?} after {old:?}"
+    );
+    assert_eq!(new.next_generation, new.generation);
+    assert_eq!(p.web.tracks().generation, new.next_generation);
 }

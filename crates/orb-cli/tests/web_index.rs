@@ -203,11 +203,12 @@ fn index_of_a_fixture() {
     assert_eq!(calm["mod_name"], "Standard ReBirth");
     assert_eq!(calm["mod_variants"], serde_json::json!([]));
     assert_eq!(calm["tempo_bpm"], 130.0);
-    assert_eq!(calm["last_event_bar"], 176);
+    // task-348: the bar columns are gone (a song position is in `orb info`); the page reads
+    // neither
+    assert!(calm.get("last_event_bar").is_none() && calm.get("loop_start_bar").is_none());
     // the facts of the random choice (task-338): as `orb info --json` says
     assert_eq!(calm["mode"], "song");
     assert_eq!(calm["loop_on"], 1);
-    assert_eq!(calm["loop_start_bar"], 0);
     assert_eq!(calm["loop_bars"], 172);
 
     // the mod lookup is orb's own, over the same folder: the INFO name only, ASCII case ignored,
@@ -405,4 +406,96 @@ fn parts_combine_to_the_full_index() {
     ])
     .unwrap_err();
     assert!(err.contains("orb-web-index-songs-part"), "{err}");
+}
+
+/// task-346: `--output-v1` also writes the format 1 index (the layout before task-338): version
+/// 1, the song rows without `mode`, `loop_on`, `loop_start_bar` and `loop_bars`, all else as in
+/// the format 2 file. Format 2 has no `last_event_bar` since task-348, format 1 keeps it (the
+/// apps deployed before format 2 read it).
+#[test]
+fn format_1_beside_format_2() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fixture(d);
+    let (v2, v1) = (d.join("v2.json"), d.join("v1.json"));
+    let o = Command::new(env!("CARGO_BIN_EXE_orb"))
+        .arg("web-index")
+        .arg("--songs")
+        .arg(d.join("songs"))
+        .arg("--mods")
+        .arg(d.join("mods"))
+        .args(["--songs-commit", SONGS_COMMIT, "--mods-commit", MODS_COMMIT])
+        .arg("-o")
+        .arg(&v2)
+        .arg("--output-v1")
+        .arg(&v1)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text1 = std::fs::read_to_string(&v1).unwrap();
+    assert!(text1.ends_with('\n'));
+    let (a, b): (Value, Value) = (
+        serde_json::from_slice(&std::fs::read(&v2).unwrap()).unwrap(),
+        serde_json::from_str(&text1).unwrap(),
+    );
+    assert_eq!(
+        (&a["version"], &b["version"]),
+        (&Value::from(2), &Value::from(1))
+    );
+    let old = [
+        "dir",
+        "file",
+        "size",
+        "sha256",
+        "error",
+        "format",
+        "version",
+        "title",
+        "mod_name",
+        "tempo_bpm",
+        "last_event_bar",
+        "mod_variants",
+    ];
+    assert_eq!(b["song_columns"], serde_json::json!(old));
+    let (c2, rows2) = (
+        a["song_columns"].as_array().unwrap(),
+        a["songs"].as_array().unwrap(),
+    );
+    let rows1 = b["songs"].as_array().unwrap();
+    assert!(!rows1.is_empty() && rows1.len() == rows2.len());
+    for (r1, r2) in rows1.iter().zip(rows2) {
+        let want: Vec<&Value> = c2
+            .iter()
+            .zip(r2.as_array().unwrap())
+            .filter(|(c, _)| old.contains(&c.as_str().unwrap()))
+            .map(|(_, x)| x)
+            .collect();
+        // the format 2 row has no last_event_bar: the format 1 one has it, in its place
+        let got: Vec<&Value> = r1
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| old[*i] != "last_event_bar")
+            .map(|(_, x)| x)
+            .collect();
+        assert_eq!(got, want);
+    }
+    // Calm's last event is in bar 176 (tick 134712), as before task-348
+    let calm = rows1
+        .iter()
+        .find(|r| r[1] == "Calm.rbs")
+        .expect("Calm is indexed");
+    assert_eq!(
+        calm[old.iter().position(|c| *c == "last_event_bar").unwrap()],
+        176
+    );
+    // everything else is the same
+    let strip = |mut v: Value| {
+        for k in ["version", "song_columns", "songs"] {
+            v[k] = Value::Null;
+        }
+        v
+    };
+    assert_eq!(strip(a), strip(b));
 }

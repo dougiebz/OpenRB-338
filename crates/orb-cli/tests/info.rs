@@ -50,9 +50,9 @@ fn text_of_a_shipped_song() {
          Tempo: 130.000 BPM\n\
          Shuffle: 64\n\
          Mode: song\n\
-         Loop: on, start bar 0, 172 bars\n\
+         Loop: on, 1.1 to 173.1 (172 bars)\n\
          Synth sound: ReBirth 2.0\n\
-         Last event: bar 176\n",
+         Last event: 176.7+\n",
         song.display()
     );
     assert_eq!(out, want);
@@ -70,11 +70,12 @@ fn json_keys_and_values() {
             "copyright",
             "file",
             "format",
-            "last_event_bar",
+            "last_event",
             "last_event_tick",
             "loop_bars",
+            "loop_end",
             "loop_on",
-            "loop_start_bar",
+            "loop_start",
             "mod_file",
             "mod_ftp",
             "mod_name",
@@ -234,7 +235,8 @@ fn a_rebirth_1x_song() {
     assert_eq!(v["tempo_bpm"], 128.0);
     assert_eq!(v["mode"], "song");
     assert_eq!(v["loop_on"], true);
-    assert_eq!(v["loop_start_bar"], 2);
+    assert_eq!(v["loop_start"], "3.1");
+    assert_eq!(v["loop_end"], "7.1");
     assert_eq!(v["loop_bars"], 4);
     // the 1.x import sets the shuffle to 64 and the vintage sound (docs/song_load.md 12.4)
     assert_eq!(v["shuffle"], 64);
@@ -245,7 +247,7 @@ fn a_rebirth_1x_song() {
         "{t}"
     );
     assert!(t.contains("Text:\n  first\n  second \u{e9}\n"), "{t}");
-    assert!(t.contains("Loop: on, start bar 2, 4 bars\n"), "{t}");
+    assert!(t.contains("Loop: on, 3.1 to 7.1 (4 bars)\n"), "{t}");
 }
 
 #[test]
@@ -327,32 +329,32 @@ fn control_characters_of_the_song_are_escaped_in_the_text() {
 #[test]
 fn last_event_of_a_corpus_song_a_song_without_events_and_a_1x_song() {
     // Calm's latest event is at tick 134712 (5613 32nd notes; checked with tools/rbs.py):
-    // 134712 / 768 = 175.4, so bar 176 counted from 1
+    // 134712 / 24 = 5613 32nds = bar 176 (from 1), step 7, the second 32nd: "176.7+"
     let calm = json(&root().join("tests/songs/shipped/Calm.rbs"), &[]);
     assert_eq!(calm["last_event_tick"], 134712);
-    assert_eq!(calm["last_event_bar"], 176);
+    assert_eq!(calm["last_event"], "176.7+");
 
     // a song with no events: none, and null
     let dir = tempfile::tempdir().unwrap();
     let empty = dir.path().join("empty.rbs");
     std::fs::write(&empty, rbs::Song::empty().write().unwrap()).unwrap();
     let v = json(&empty, &[]);
-    assert!(v["last_event_bar"].is_null());
+    assert!(v["last_event"].is_null());
     assert!(v["last_event_tick"].is_null());
     let t = stdout(&info(&[empty.as_ref()]));
     assert!(t.ends_with("Last event: none\n"), "{t}");
 
     // a 1.x song: the import always puts an event at tick 0 (the 909's, docs/song_load.md
-    // 12.2), so bar 1; a controller change at MIDI time 70 is the tick 1680, in bar 3
+    // 12.2), so 1.1; a controller change at MIDI time 70 is the tick 1680, 3.4
     let old = dir.path().join("old.rbs");
     std::fs::write(&old, song_1x()).unwrap();
-    assert_eq!(json(&old, &[])["last_event_bar"], 1);
+    assert_eq!(json(&old, &[])["last_event"], "1.1");
     std::fs::write(&old, song_1x_with(b"x", Some(70))).unwrap();
     let v = json(&old, &[]);
     assert_eq!(v["last_event_tick"], 1680);
-    assert_eq!(v["last_event_bar"], 3);
+    assert_eq!(v["last_event"], "3.4");
     let t = stdout(&info(&[old.as_ref()]));
-    assert!(t.ends_with("Last event: bar 3\n"), "{t}");
+    assert!(t.ends_with("Last event: 3.4\n"), "{t}");
 }
 
 fn written(dir: &Path, name: &str, f: impl FnOnce(&mut rbs::Song)) -> std::path::PathBuf {
@@ -401,7 +403,7 @@ fn last_event_is_the_one_the_engine_keeps() {
     let p = written(dir.path(), "c.rbs", |s| {
         s.tracks[1].events = vec![ev(31999, 2, 5)]
     });
-    assert_eq!(json(&p, &[])["last_event_bar"], 1000);
+    assert_eq!(json(&p, &[])["last_event"], "1000.16+");
     // an unnamed controller (303 ctrl 20) and an out-of-range value (303 ctrl 1 > 31)
     let p = written(dir.path(), "d.rbs", |s| {
         s.tracks[1].events = vec![ev(100, 2, 5), ev(500, 20, 5), ev(600, 1, 99)];

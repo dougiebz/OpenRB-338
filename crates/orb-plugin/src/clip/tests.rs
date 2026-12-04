@@ -281,7 +281,7 @@ fn play_303(bytes: &[u8], shuffle: u8, blocks: usize, vintage: bool) -> (Vec<f32
     let (mut oa, mut ob) = (Vec::new(), Vec::new());
     for k in 0..blocks as u32 {
         let tick = (k * TICKS) as i32;
-        a.step(tick, seq::shuffled(tick, shuffle), 120_000);
+        a.step(tick, seq::shuffled(tick, shuffle), 120_000).unwrap();
         for &(_, on, key, vel) in events.iter().filter(|e| e.0 / TICKS == k) {
             if on == 1 {
                 b.live_note_on(key, vel);

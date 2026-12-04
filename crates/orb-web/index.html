@@ -66,6 +66,14 @@ const showError = (text) => {
   $("orb-error").classList.add("shown");
 };
 $("orb-error-reload").onclick = () => location.reload();
+// the WebGL2 renderer cannot recover a lost context (a GPU process crash, a reset driver):
+// the canvas would stay empty, so the error box says so (task-360, docs/web.md section 7.7)
+$("orb-canvas").addEventListener("webglcontextlost", () => {
+  console.error("OpenRB-338: the WebGL context was lost");
+  $("orb-loading")?.remove();
+  showError("The browser lost the page's graphics (its GPU process stopped or was reset), " +
+    "so the panel cannot be drawn. Reload the page to start again.");
+});
 const progress = (text, fraction) => {
   $("orb-loading-text").textContent =
     fraction == null ? text + "..." : `${text}... ${Math.round(fraction * 100)}%`;

@@ -362,6 +362,13 @@ def write_md(m):
          " task-031; the tool they were captured with includes the change of task-031 itself (mod loading"
          " in rbsmsg/run/fit, in the commit that adds these entries, `Task: task-031`), which is why"
          " they carry `tool_change`: \"task-031\".",
+         "- The 12 `patlen*` diag entries (task-337) were captured with a later rbhost (`tool_commit`"
+         " 05c2789, rbhost.exe sha256 0ff6909e2d61) than the other diag entries (7838f84, 13814eae2ebe),"
+         " which is why they carry `tool_change`: \"task-337\". Between the two, tools/rbhost gained"
+         " options (mods, live sessions, dumps, a private port, the fit and the third-party tools) and"
+         " rbsmsg.py conversions of other song forms (RBS 4.0, 1.x); the default export of a 4.2 diag song"
+         " is unchanged: on 2026-12-01 the later rbhost re-captured all 157 diag songs equal to their"
+         " references (`tools/rbcorpus.py recapture diag`).",
          "- Not in the corpus: the two pattern-mode Default Songs (cannot be exported, `docs/test_machine.md`"
          " section 8).",
          "- Re-capture: `tools/rbcorpus.py recapture [diag|shipped|mod|app|modapp] [NAME...]`;"
@@ -373,12 +380,23 @@ def write_md(m):
         ents = m[set_]
         if not ents:
             continue
-        e0 = next(iter(ents.values()))
-        L += ["## %s" % title, "",
-              "%d references, captured %s, tool %s%s." % (
-                  len(ents), e0["captured"], e0["tool"],
-                  (", rbhost.exe sha256 %s, tools/rbhost commit %s" % (e0["rbhost_sha256"][:12], e0["tool_commit"])
-                   if "rbhost_sha256" in e0 else ", tools/rb_export.py commit %s" % e0["tool_commit"])), "",
+        # one line per capture (date, tool, its hash and commit), in the order they first appear
+        caps = {}
+        for e in ents.values():
+            k = (e["captured"], e["tool"], e.get("rbhost_sha256", "")[:12], e["tool_commit"])
+            caps[k] = caps.get(k, 0) + 1
+
+        def cap(k):
+            captured, tool, exe, commit = k
+            return "captured %s, tool %s%s" % (
+                captured, tool, ", rbhost.exe sha256 %s, tools/rbhost commit %s" % (exe, commit)
+                if exe else ", tools/rb_export.py commit %s" % commit)
+        if len(caps) == 1:
+            head = "%d references, %s." % (len(ents), cap(next(iter(caps))))
+        else:
+            head = "%d references: %s." % (len(ents), "; ".join(
+                "%d %s" % (n, cap(k)) for k, n in caps.items()))
+        L += ["## %s" % title, "", head, "",
               "| Name | Song sha256 | N | Frames | WAV sha256 | Reference (mod) |", "|---|---|---|---|---|---|"]
         for n, e in sorted(ents.items()):
             L.append("| %s | %s | %d | %d | %s | %s%s |" % (

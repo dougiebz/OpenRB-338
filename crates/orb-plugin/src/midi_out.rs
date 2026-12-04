@@ -1,5 +1,5 @@
 //! The plugin's MIDI output (this fork's addition, task-332 with task-331's recommended
-//! answers; `docs/plugin.md` section 14, `docs/midi.md` 5.7): the notes the plugin's own
+//! answers; `docs/plugin.md` section 15, `docs/midi.md` 5.7): the notes the plugin's own
 //! sequencers play, live, on the input's channels and notes, so that the host can record them or
 //! drive other instruments.
 //!
