@@ -498,17 +498,10 @@ impl App {
     /// This fork's solo (Ctrl/Cmd+1..4): mixer channel `c` (0 303-1, 1 303-2, 2 808, 3 909) on
     /// and the other three off; when `c` is already the only one on, every channel on again.
     pub fn solo(&mut self, c: usize) {
-        let on = |p: &crate::model::Panel, k: usize| p.toggle_on(&format!("mixer{}.mute", k + 1));
-        let alone = (0..4).all(|k| on(&self.panel, k) == (k == c));
-        for k in 0..4 {
-            let v = alone || k == c;
-            self.panel
-                .set_value(&format!("mixer{}.mute", k + 1), v as i32);
-        }
-        self.status = Some(if alone {
-            "Every channel on".into()
-        } else {
+        self.status = Some(if self.panel.solo(c) {
             format!("{} alone", crate::menu::ROW_NAMES[c])
+        } else {
+            "Every channel on".into()
         });
     }
 

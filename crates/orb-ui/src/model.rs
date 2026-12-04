@@ -780,6 +780,18 @@ impl Panel {
 
     // ---- toggles and presses ------------------------------------------------------------
 
+    /// This fork's solo: mixer channel `c` (0 303-1, 1 303-2, 2 808, 3 909) on and the other
+    /// three off; when `c` is already the only one on, every channel on. Whether `c` is now
+    /// alone.
+    pub fn solo(&mut self, c: usize) -> bool {
+        let alone = (0..4).all(|k| self.toggle_on(&format!("mixer{}.mute", k + 1)) == (k == c));
+        for k in 0..4 {
+            let v = alone || k == c;
+            self.set_value(&format!("mixer{}.mute", k + 1), v as i32);
+        }
+        !alone
+    }
+
     /// The on/off state of a toggle-like control.
     pub fn toggle_on(&self, id: &str) -> bool {
         let (sec, name) = id.split_once('.').unwrap_or((id, ""));

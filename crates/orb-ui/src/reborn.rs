@@ -345,7 +345,7 @@ impl App {
         self.reborn.handle = Some(rect);
         let r = ui.interact(
             rect,
-            egui::Id::new("orb reborn drawer handle"),
+            egui::Id::unique("orb reborn drawer handle"),
             Sense::click(),
         );
         let hot = input && r.hovered();

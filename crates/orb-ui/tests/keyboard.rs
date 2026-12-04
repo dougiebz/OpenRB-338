@@ -158,8 +158,9 @@ fn the_transport_keys_follow_the_program() {
     h.events();
     h.key(Key::Insert);
     assert_eq!(h.events(), vec![set("transport.record", 1)]);
-    // numpad 5 / 4: fast forward / rewind by 10 bars (record goes off with the move)
-    h.key(Key::Num5);
+    // Right / Left (this fork's, were numpad 5 / 4): fast forward / rewind by 10 bars (record
+    // goes off with the move)
+    h.key(Key::ArrowRight);
     assert_eq!(
         h.events(),
         vec![
@@ -167,16 +168,17 @@ fn the_transport_keys_follow_the_program() {
             set("transport.position", 10 * BAR)
         ]
     );
-    h.key(Key::Num4);
+    h.key(Key::ArrowLeft);
     assert_eq!(h.events(), vec![set("transport.position", 0)]);
     h.key(Key::Num8);
     assert_eq!(h.events(), vec![set("transport.bar", BAR)]);
     h.key(Key::Num7);
     assert_eq!(h.events(), vec![set("transport.bar", 0)]);
-    // numpad 1 / 2: the loop start / end (the default loop is bars 1..5)
-    h.key(Key::Num2);
+    // End / Home (this fork's, were numpad 2 / 1): the loop end / start (the default loop is
+    // bars 1..5)
+    h.key(Key::End);
     assert_eq!(h.events(), vec![set("transport.position", 4 * BAR)]);
-    h.key(Key::Num1);
+    h.key(Key::Home);
     assert_eq!(h.events(), vec![set("transport.position", 0)]);
     // numpad +: tempo up
     h.key(Key::Plus);
@@ -385,8 +387,8 @@ fn the_wind_buttons_repeat_while_the_key_is_held() {
     h.events();
     h.frame(
         vec![Harness::ev(
-            Key::Num5,
-            Some(Key::Num5),
+            Key::ArrowRight,
+            Some(Key::ArrowRight),
             true,
             Modifiers::NONE,
         )],
@@ -396,8 +398,8 @@ fn the_wind_buttons_repeat_while_the_key_is_held() {
     // an auto-repeat event of the OS adds nothing by itself
     h.frame(
         vec![Event::Key {
-            key: Key::Num5,
-            physical_key: Some(Key::Num5),
+            key: Key::ArrowRight,
+            physical_key: Some(Key::ArrowRight),
             pressed: true,
             repeat: true,
             modifiers: Modifiers::NONE,
@@ -413,8 +415,8 @@ fn the_wind_buttons_repeat_while_the_key_is_held() {
     assert!((5..=7).contains(&held), "{held}");
     h.frame(
         vec![Harness::ev(
-            Key::Num5,
-            Some(Key::Num5),
+            Key::ArrowRight,
+            Some(Key::ArrowRight),
             false,
             Modifiers::NONE,
         )],
@@ -490,7 +492,7 @@ fn the_wind_bar_keys_do_nothing_in_pattern_mode() {
     let mut h = Harness::new();
     h.focus(2);
     assert!(!h.app.panel.transport.song_mode);
-    for k in [Key::Num4, Key::Num5, Key::Num7, Key::Num8] {
+    for k in [Key::ArrowLeft, Key::ArrowRight, Key::Num7, Key::Num8] {
         h.key(k);
         assert_eq!(h.events(), vec![], "{k:?}");
     }
@@ -500,7 +502,7 @@ fn the_wind_bar_keys_do_nothing_in_pattern_mode() {
     // song mode: they work
     h.app.panel.set_switch("transport.mode", 1);
     h.events();
-    h.key(Key::Num5);
+    h.key(Key::ArrowRight);
     assert_eq!(h.events(), vec![set("transport.position", 10 * BAR)]);
     h.key(Key::Num7);
     assert_eq!(h.events(), vec![set("transport.bar", 9 * BAR)]);
