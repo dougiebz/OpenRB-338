@@ -2060,6 +2060,11 @@ impl App {
             let input = self.browser.is_none() && !self.asking() && !self.error_open();
             self.reborn_ui(ui, &view, input);
         }
+        // and its drawer handle, on every look but the crossfade's frames
+        if fading.is_none() {
+            let input = self.browser.is_none() && !self.asking() && !self.error_open();
+            self.drawer_handle(ui, &view, input);
+        }
         self.overlay_alpha = match &fading {
             Some((alpha, _)) => *alpha,
             None => f32::from(self.theme() == crate::settings::Theme::Classic),

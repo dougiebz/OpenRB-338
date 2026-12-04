@@ -84,6 +84,22 @@ pub enum Spot {
 #[derive(Clone, Debug, Default)]
 pub struct Grids {
     rows: [RowGrid; 4],
+    /// Where the drawer handle drew last ([`App::drawer_handle`]).
+    handle: Option<Rect>,
+}
+
+/// The drawer handle's size in panel pixels: a tab on the seam beside the 909's row.
+pub const HANDLE_W: f32 = 9.0;
+pub const HANDLE_H: f32 = 34.0;
+
+/// The drawer handle in panel pixels: centered on the seam between the instrument rows and the
+/// mixer strips, beside the 909's row. Closed, that seam is the cut ([`SPLIT`]); open, the
+/// drawer's right edge (`SPLIT + GAP`), so the handle moves with the drawer.
+pub fn handle_rect(open: bool) -> Rect {
+    use crate::skin::reborn::{GAP, ROW_H, ROW_TOP, SPLIT};
+    let x = if open { SPLIT + GAP } else { SPLIT };
+    let y = ROW_TOP + ROW_H * 3.0 + ROW_H / 2.0;
+    Rect::from_center_size(pos2(x, y), vec2(HANDLE_W, HANDLE_H))
 }
 
 /// One row's grid: where it drew last, the presses of the last frame and what it showed.
@@ -319,6 +335,53 @@ fn varrow(ui: &Ui, id: egui::Id, r: Rect, up: bool, enabled: bool) -> bool {
 impl App {
     /// Draws the four grid editors in the ReBorn panel at `view` and, with `input`, runs what
     /// they are asked (nothing while the file browser, a prompt or the error box is open).
+    /// This fork's drawer handle: a tab on the seam beside the 909's row with an arrow, right
+    /// to open the ReBorn drawer, left to close it ([`App::toggle_reborn`]), on every look.
+    pub(crate) fn drawer_handle(&mut self, ui: &mut Ui, view: &View, input: bool) {
+        use crate::skin::reborn::{PLATE_TOP, RIM, RIM_LIGHT};
+        let open = self.theme().is_reborn();
+        let h = handle_rect(open);
+        let rect = view.rect(h.left(), h.top(), h.width(), h.height());
+        self.reborn.handle = Some(rect);
+        let r = ui.interact(
+            rect,
+            egui::Id::new("orb reborn drawer handle"),
+            Sense::click(),
+        );
+        let hot = input && r.hovered();
+        let p = ui.painter();
+        let round = CornerRadius::same((2.0 * view.scale).min(255.0) as u8);
+        p.rect_filled(rect.expand(0.8 * view.scale), round, RIM);
+        p.rect_filled(rect, round, if hot { RIM_LIGHT } else { PLATE_TOP });
+        // the arrow: right to open, left to close
+        let c = rect.center();
+        let (w, hh) = (rect.width() * 0.32, rect.width() * 0.45);
+        let dir = if open { -1.0 } else { 1.0 };
+        let tip = pos2(c.x + dir * w, c.y);
+        let back = c.x - dir * w;
+        p.add(egui::Shape::convex_polygon(
+            vec![tip, pos2(back, c.y - hh), pos2(back, c.y + hh)],
+            if hot { Color32::WHITE } else { ORANGE },
+            Stroke::NONE,
+        ));
+        if !input {
+            return;
+        }
+        let tip = if open {
+            "Close the ReBorn pattern editors"
+        } else {
+            "Open the ReBorn pattern editors"
+        };
+        if r.on_hover_text(tip).clicked() {
+            self.toggle_reborn();
+        }
+    }
+
+    /// Where the drawer handle drew last, on the screen.
+    pub fn drawer_handle_rect(&self) -> Option<Rect> {
+        self.reborn.handle
+    }
+
     pub(crate) fn reborn_ui(&mut self, ui: &mut Ui, view: &View, input: bool) {
         if self.link.is_none() {
             for g in &mut self.reborn.rows {
