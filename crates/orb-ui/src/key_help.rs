@@ -327,6 +327,37 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                 ),
                 menu_row(
                     is_mac,
+                    &shortcuts::GENERATE_PATTERN,
+                    "Generate > Generate Pattern (the focused row)",
+                ),
+                menu_row(
+                    is_mac,
+                    &shortcuts::GEN_PREVIOUS,
+                    "Generate > Previous Generated",
+                ),
+                menu_row(is_mac, &shortcuts::GEN_NEXT, "Generate > Next Generated"),
+                menu_row(
+                    is_mac,
+                    &shortcuts::LIBRARY_PATTERN,
+                    "Generate > Library Pattern (matching key and tempo)",
+                ),
+                menu_row(
+                    is_mac,
+                    &shortcuts::LIBRARY_ROWS,
+                    "Generate > Library: All Four Rows (same key, close tempo)",
+                ),
+                menu_row(
+                    is_mac,
+                    &shortcuts::LIBRARY_SOUND,
+                    "Generate > Library Sound (the pattern's song)",
+                ),
+                menu_row(
+                    is_mac,
+                    &shortcuts::RANDOM_SOUND,
+                    "Generate > Random Library Sound",
+                ),
+                menu_row(
+                    is_mac,
                     &shortcuts::SAVE_GROOVE,
                     "Grooves > Save Groove (all four rows + sound)",
                 ),
@@ -871,19 +902,38 @@ mod tests {
                 .map(|r| r.keys.clone())
                 .collect()
         };
-        let keys = [
-            "N", "O", "S", "I", "Z", "X", "C", "V", "D", "B", "R", "F", "G", "Period",
-        ];
-        // Mods > Info (task-336) is the one shifted row here, after File > Info
-        // and this fork's Save Groove after Generate All Four Rows (R)
-        let want = |cmd: &str, shifted: &str, groove: &str| -> Vec<String> {
-            let mut v: Vec<String> = keys.iter().map(|k| format!("{cmd}+{k}")).collect();
-            v.insert(4, shifted.to_string());
-            v.insert(12, groove.to_string());
-            v
+        // Mods > Info (task-336) after File > Info; this fork's generator and library keys after
+        // Generate All Four Rows (R), then its Save Groove
+        let want = |cmd: &str, shift: &dyn Fn(&str) -> String| -> Vec<String> {
+            let plain = |k: &str| format!("{cmd}+{k}");
+            vec![
+                plain("N"),
+                plain("O"),
+                plain("S"),
+                plain("I"),
+                shift("I"),
+                plain("Z"),
+                plain("X"),
+                plain("C"),
+                plain("V"),
+                plain("D"),
+                plain("B"),
+                plain("R"),
+                plain("T"),
+                plain("["),
+                plain("]"),
+                plain("K"),
+                shift("K"),
+                plain("J"),
+                shift("J"),
+                shift("S"),
+                plain("F"),
+                plain("G"),
+                plain("Period"),
+            ]
         };
-        assert_eq!(text(true), want("Cmd", "Shift+Cmd+I", "Shift+Cmd+S"));
-        assert_eq!(text(false), want("Ctrl", "Ctrl+Shift+I", "Ctrl+Shift+S"));
+        assert_eq!(text(true), want("Cmd", &|k| format!("Shift+Cmd+{k}")));
+        assert_eq!(text(false), want("Ctrl", &|k| format!("Ctrl+Shift+{k}")));
     }
 
     /// The user's cuts of 2026-11-22 (task-284): the groups, rows and notes they removed stay

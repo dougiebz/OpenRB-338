@@ -48,6 +48,20 @@ pub const SAVE_GROOVE: KeyboardShortcut =
 /// Generate > Generate All Four Rows (this fork's addition): Cmd+R on the Mac, Ctrl+R on
 /// Windows (Doug's choice). The web page's browser takes it for a reload first.
 pub const GENERATE_ROWS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
+/// This fork's generator and library keys (Doug 2026-12-04: "other key bindings to change
+/// pattern/sound to a library to same key/tempo"): Generate > Generate Pattern (T), Previous /
+/// Next Generated ([ and ]), Library Pattern matching key and tempo (K), Library: All Four Rows
+/// (Shift+K), the sound of the library pattern's song (J), a random library sound (Shift+J).
+pub const GENERATE_PATTERN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
+pub const GEN_PREVIOUS: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::OpenBracket);
+pub const GEN_NEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::CloseBracket);
+pub const LIBRARY_PATTERN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::K);
+pub const LIBRARY_ROWS: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::K);
+pub const LIBRARY_SOUND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::J);
+pub const RANDOM_SOUND: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::J);
 /// Ctrl/Cmd+E: the focused row's pattern editor, Edit > 303-1, 303-2, 808 or 909 Pattern
 /// Editor... (tasks 274, 280, 281 and 290).
 pub const PATTERN_EDITOR: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
@@ -64,7 +78,10 @@ pub const EDIT_PATH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND
 /// The text of a shortcut for a platform: "Cmd+N" on macOS, "Ctrl+N" elsewhere (the macOS
 /// symbol form is not in egui's default font).
 pub fn text_for(sc: &KeyboardShortcut, is_mac: bool) -> String {
+    // the bracket keys by their signs (egui names them "OpenBracket" and "CloseBracket")
     sc.format(&ModifierNames::NAMES, is_mac)
+        .replace("OpenBracket", "[")
+        .replace("CloseBracket", "]")
 }
 
 /// The text of a shortcut on the running platform.
