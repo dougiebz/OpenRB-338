@@ -389,6 +389,23 @@ fn the_menu_bar_icon_opens_and_closes_reborn() {
     assert_eq!(app.theme(), Theme::Photo);
 }
 
+/// This fork's drawer handle: a tab on the seam beside the 909 opens the ReBorn drawer and,
+/// moved to the drawer's edge, closes it again.
+#[test]
+fn the_drawer_handle_opens_and_closes_reborn() {
+    let mut h = Harness::new();
+    h.app.command(Cmd::SetTheme(Theme::Modern));
+    h.frame(vec![]);
+    h.frame(vec![]);
+    let tab = h.app.drawer_handle_rect().expect("the handle is drawn");
+    h.click(tab.center());
+    assert_eq!(h.app.theme(), Theme::RebornModern);
+    h.frame(vec![]);
+    let tab = h.app.drawer_handle_rect().expect("the handle is drawn");
+    h.click(tab.center());
+    assert_eq!(h.app.theme(), Theme::Modern, "closed again");
+}
+
 /// This fork's octave arrows: the 303 roll moves an octave up and down (three octaves); a
 /// click puts the note at the pitch shown (Up or Down set), a second click on it makes a rest.
 #[test]
