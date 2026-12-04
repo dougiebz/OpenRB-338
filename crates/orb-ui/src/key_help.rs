@@ -92,6 +92,7 @@ pub enum Want {
     Focus(i32),
     Tap303(bool),
     Drum(usize),
+    Solo(usize),
     /// No action: the key does nothing there.
     Nothing,
 }
@@ -107,6 +108,7 @@ impl Want {
             Want::Focus(d) => Action::Focus(*d),
             Want::Tap303(rest) => Action::Tap303(*rest),
             Want::Drum(i) => Action::TapDrum(*i),
+            Want::Solo(c) => Action::Solo(*c),
             Want::Nothing => return None,
         })
     }
@@ -364,24 +366,77 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                     ],
                 ),
                 row(
-                    "Shift+1 .. Shift+4",
-                    "Mute / unmute the mixer channels: 303-1, 303-2, 808, 909 (this fork's)",
-                    (1..=4)
+                    "Shift+1 .. Shift+4  (or Ctrl/Cmd+1 .. 4)",
+                    "Solo a mixer channel: 303-1, 303-2, 808, 909 (the other three off); \
+                     again, every channel on (this fork's)",
+                    (0..4)
                         .map(|c| {
                             bind(
-                                [Key::Num1, Key::Num2, Key::Num3, Key::Num4][c - 1],
+                                [Key::Num1, Key::Num2, Key::Num3, Key::Num4][c],
                                 Scope::Always,
-                                id(&format!("mixer{c}.mute")),
+                                Want::Solo(c),
                             )
                             .shift(Shift::Yes)
                         })
                         .collect(),
                 ),
                 row(
-                    "Ctrl/Cmd+1 .. Ctrl/Cmd+4",
-                    "Solo a mixer channel (the other three off); again, every channel on \
+                    "1 .. 4",
+                    "Mute / unmute the mixer channels: 303-1, 303-2, 808, 909 (Program Synth \
+                     mode; in Select Patterns mode the digits select patterns: use F1 .. F4) \
                      (this fork's)",
-                    vec![],
+                    (1..=4)
+                        .map(|c| {
+                            bind(
+                                [Key::Num1, Key::Num2, Key::Num3, Key::Num4][c - 1],
+                                Scope::Synth,
+                                id(&format!("mixer{c}.mute")),
+                            )
+                            .shift(Shift::No)
+                        })
+                        .collect(),
+                ),
+                row(
+                    "F1 .. F4",
+                    "Mute / unmute the mixer channels, in both modes (this fork's)",
+                    [Key::F1, Key::F2, Key::F3, Key::F4]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(c, k)| bind(k, Scope::Always, id(&format!("mixer{}.mute", c + 1))))
+                        .collect(),
+                ),
+                row(
+                    "F5 .. F8",
+                    "Delay, Distortion, PCF, Compressor on / off, in both modes (this fork's)",
+                    [
+                        (Key::F5, "delay.on"),
+                        (Key::F6, "dist.on"),
+                        (Key::F7, "pcf.on"),
+                        (Key::F8, "comp.on"),
+                    ]
+                    .into_iter()
+                    .map(|(k, i)| bind(k, Scope::Always, id(i)))
+                    .collect(),
+                ),
+                row(
+                    "Left / Right",
+                    "Rewind / Fast forward (held keys repeat) (this fork's)",
+                    vec![
+                        bind(
+                            Key::ArrowLeft,
+                            Scope::Always,
+                            Want::Arrow("transport.rewind"),
+                        ),
+                        bind(Key::ArrowRight, Scope::Always, Want::Arrow("transport.ff")),
+                    ],
+                ),
+                row(
+                    "Home / End",
+                    "Locate to the loop start / end (this fork's)",
+                    vec![
+                        bind(Key::Home, Scope::Always, Want::Locate(false)),
+                        bind(Key::End, Scope::Always, Want::Locate(true)),
+                    ],
                 ),
                 row(
                     "Shift+5 .. Shift+8",
@@ -457,15 +512,6 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                     )],
                 ),
                 row(
-                    "4 / 5",
-                    "Rewind / Fast forward (Program Synth mode only)",
-                    vec![
-                        bind(Key::Num4, Scope::Synth, Want::Arrow("transport.rewind"))
-                            .shift(Shift::No),
-                        bind(Key::Num5, Scope::Synth, Want::Arrow("transport.ff")).shift(Shift::No),
-                    ],
-                ),
-                row(
                     "7 / 8",
                     "Bar down / Bar up (Program Synth mode only)",
                     vec![
@@ -473,14 +519,6 @@ pub fn groups(is_mac: bool) -> Vec<Group> {
                             .shift(Shift::No),
                         bind(Key::Num8, Scope::Synth, Want::Arrow("transport.bar_up"))
                             .shift(Shift::No),
-                    ],
-                ),
-                row(
-                    "1 / 2",
-                    "Locate to the loop start / end (Program Synth mode only)",
-                    vec![
-                        bind(Key::Num1, Scope::Synth, Want::Locate(false)).shift(Shift::No),
-                        bind(Key::Num2, Scope::Synth, Want::Locate(true)).shift(Shift::No),
                     ],
                 ),
             ],

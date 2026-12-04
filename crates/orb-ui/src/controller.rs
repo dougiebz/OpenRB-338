@@ -304,6 +304,9 @@ impl App {
             }
             Action::Tap303(rest) => self.panel.tap_303(self.panel.focus, rest),
             Action::TapDrum(i) => self.panel.tap_drum(self.panel.focus == 2, i),
+            Action::Solo(c) => {
+                self.panel.solo(c);
+            }
         }
         self.holds.push(hold);
     }

@@ -37,6 +37,8 @@ pub enum Action {
     Tap303(bool),
     /// A drum tap key: instrument 0 (AC) to 11 of the focused drum machine.
     TapDrum(usize),
+    /// This fork's solo: mixer channel 0..=3 alone; again, every channel on.
+    Solo(usize),
 }
 
 /// The 303 pitch keys, `C F V G B N J M K , L . /` = notes 0..=12.
@@ -115,18 +117,43 @@ const PATTERN: [[Key; 8]; 4] = [
     ],
 ];
 
-/// This fork's Shift+digit mixer keys: the control a shifted digit presses.
-pub fn mixer_key(k: Key) -> Option<&'static str> {
+/// This fork's mixer channel of a digit key: `1`..`4` = channel 0..=3 (303-1, 303-2, 808, 909).
+pub fn channel_key(k: Key) -> Option<usize> {
+    [Key::Num1, Key::Num2, Key::Num3, Key::Num4]
+        .iter()
+        .position(|&d| d == k)
+}
+
+/// This fork's effect switch of a digit key: `5`..`8` = the Delay, the Distortion, the PCF and
+/// the Compressor.
+pub fn effect_key(k: Key) -> Option<&'static str> {
     Some(match k {
-        Key::Num1 => "mixer1.mute",
-        Key::Num2 => "mixer2.mute",
-        Key::Num3 => "mixer3.mute",
-        Key::Num4 => "mixer4.mute",
         Key::Num5 => "delay.on",
         Key::Num6 => "dist.on",
         Key::Num7 => "pcf.on",
         Key::Num8 => "comp.on",
         _ => return None,
+    })
+}
+
+/// This fork's function keys, in both modes: F1..F4 mute and unmute the mixer channels, F5..F8
+/// switch the four effects (the live keys of Select Patterns mode, whose digits select patterns).
+pub fn function_key(k: Key) -> Option<String> {
+    let fs = [
+        Key::F1,
+        Key::F2,
+        Key::F3,
+        Key::F4,
+        Key::F5,
+        Key::F6,
+        Key::F7,
+        Key::F8,
+    ];
+    let i = fs.iter().position(|&f| f == k)?;
+    Some(if i < 4 {
+        format!("mixer{}.mute", i + 1)
+    } else {
+        effect_key([Key::Num5, Key::Num6, Key::Num7, Key::Num8][i - 4])?.into()
     })
 }
 
@@ -151,18 +178,29 @@ pub fn map(k: Key, shift: bool, mode: KeyMode, focus: usize) -> Option<Action> {
     let synth = mode == KeyMode::Synth;
     let is303 = focus < 2;
     let press = |id: &str| Some(Action::Press(id.into()));
-    // This fork's mixer keys, in both modes: Shift+1..4 mute and unmute the mixer channels
-    // (303-1, 303-2, 808, 909), Shift+5..8 turn the Delay, the Distortion, the PCF and the
-    // Compressor on and off. Shifted, as the digits alone select patterns or are the numpad's
-    // transport keys (egui cannot tell the numpad's digits from the main row's).
-    if shift && let Some(id) = mixer_key(k) {
+    // This fork's live keys (Doug 2026-12-04: "the shift should maybe be solo, but 1-4 there
+    // should be toggle mute"), in both modes: Shift+1..4 solo a mixer channel (303-1, 303-2,
+    // 808, 909), Shift+5..8 turn the Delay, the Distortion, the PCF and the Compressor on and
+    // off; F1..F4 mute, F5..F8 the effects. In Program Synth mode 1..4 alone mute (below).
+    if shift && let Some(c) = channel_key(k) {
+        return Some(Action::Solo(c));
+    }
+    if shift && let Some(id) = effect_key(k) {
         return press(id);
+    }
+    if let Some(id) = function_key(k) {
+        return press(&id);
     }
     // Always active (the window's handler).
     match k {
         Key::Space => return Some(Action::PlayStop),
         Key::ArrowUp => return Some(Action::Focus(-1)),
         Key::ArrowDown => return Some(Action::Focus(1)),
+        // this fork's: the wind and the loop's ends, on keys of their own since 1, 2 and 4 mute
+        Key::ArrowLeft => return Some(Action::Arrow("transport.rewind")),
+        Key::ArrowRight => return Some(Action::Arrow("transport.ff")),
+        Key::Home => return Some(Action::Locate(false)),
+        Key::End => return Some(Action::Locate(true)),
         Key::Insert => return press("transport.record"),
         // numpad + ; a shifted `=` (`+` on a US keyboard) is no alias of Note/Pause/AC
         Key::Plus => return Some(Action::Arrow("transport.tempo_up")),
@@ -205,18 +243,19 @@ pub fn map(k: Key, shift: bool, mode: KeyMode, focus: usize) -> Option<Action> {
     {
         return press(&format!("pattern{}.pattern{}", r + 1, b + 1));
     }
+    // This fork's: in Program Synth mode 1..4 mute and unmute the mixer channels (they were the
+    // numpad's Locate and Rewind, now Home, End and Left).
+    if synth && let Some(c) = channel_key(k) {
+        return press(&format!("mixer{}.mute", c + 1));
+    }
     // The numpad's transport keys.
     match k {
         Key::Enter => press("transport.play"),
         Key::Num0 => press("transport.stop"),
         Key::Slash => press("transport.loop"),
         Key::Minus => Some(Action::Arrow("transport.tempo_down")),
-        Key::Num4 if synth => Some(Action::Arrow("transport.rewind")),
-        Key::Num5 if synth => Some(Action::Arrow("transport.ff")),
         Key::Num7 if synth => Some(Action::Arrow("transport.bar_down")),
         Key::Num8 if synth => Some(Action::Arrow("transport.bar_up")),
-        Key::Num1 if synth => Some(Action::Locate(false)),
-        Key::Num2 if synth => Some(Action::Locate(true)),
         _ => None,
     }
 }
@@ -226,21 +265,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shifted_digits_are_the_mixer_keys_in_both_modes() {
+    fn the_live_keys_solo_mute_and_switch_the_effects() {
+        let p = |id: &str| Some(Action::Press(id.into()));
         for mode in [KeyMode::Synth, KeyMode::Patterns] {
             for focus in 0..4 {
-                let p = |id: &str| Some(Action::Press(id.into()));
-                assert_eq!(map(Key::Num1, true, mode, focus), p("mixer1.mute"));
-                assert_eq!(map(Key::Num4, true, mode, focus), p("mixer4.mute"));
+                assert_eq!(map(Key::Num1, true, mode, focus), Some(Action::Solo(0)));
+                assert_eq!(map(Key::Num4, true, mode, focus), Some(Action::Solo(3)));
                 assert_eq!(map(Key::Num5, true, mode, focus), p("delay.on"));
                 assert_eq!(map(Key::Num8, true, mode, focus), p("comp.on"));
+                assert_eq!(map(Key::F2, false, mode, focus), p("mixer2.mute"));
+                assert_eq!(map(Key::F7, false, mode, focus), p("pcf.on"));
+                assert_eq!(
+                    map(Key::Home, false, mode, focus),
+                    Some(Action::Locate(false))
+                );
+                assert_eq!(
+                    map(Key::ArrowLeft, false, mode, focus),
+                    Some(Action::Arrow("transport.rewind"))
+                );
             }
         }
-        // unshifted they stay what they were
-        assert_eq!(
-            map(Key::Num1, false, KeyMode::Synth, 0),
-            Some(Action::Locate(false))
-        );
+        // unshifted: mute in Program Synth mode, the patterns in Select Patterns mode
+        assert_eq!(map(Key::Num1, false, KeyMode::Synth, 0), p("mixer1.mute"));
+        assert_eq!(map(Key::Num3, false, KeyMode::Synth, 2), p("mixer3.mute"));
         assert_eq!(
             map(Key::Num1, false, KeyMode::Patterns, 0),
             Some(Action::Press("pattern1.pattern1".into()))
@@ -279,9 +326,11 @@ mod tests {
             map(Key::Comma, false, KeyMode::Patterns, 0),
             Some(Action::Press("pattern4.pattern8".into()))
         );
+        // this fork's: 1..4 mute there; 5 (the numpad's fast forward) is Right now
+        assert_eq!(map(Key::Num5, false, KeyMode::Synth, 0), None);
         assert_eq!(
-            map(Key::Num5, false, KeyMode::Synth, 0),
-            Some(Action::Arrow("transport.ff"))
+            map(Key::Num8, false, KeyMode::Synth, 0),
+            Some(Action::Arrow("transport.bar_up"))
         );
     }
 }

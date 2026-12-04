@@ -157,32 +157,48 @@ fn ctrl_or_cmd_digit_solos_a_channel() {
     assert_eq!(on(&h), vec![true; 4], "again: every channel on");
 }
 
-/// This fork's mixer keys: Shift+1 mutes and unmutes the 303-1's mixer channel, Shift+5 turns
-/// the Delay on and off (the keyboard's path, in the standalone app).
+/// This fork's live keys (the keyboard's path, in the standalone app, Program Synth mode): 1
+/// mutes and unmutes 303-1's mixer channel, Shift+2 solos 303-2 and again turns every channel
+/// on, Shift+5 turns the Delay on and off, F4 mutes the 909.
 #[test]
-fn shift_digits_mute_the_channels_and_switch_the_effects() {
+fn the_live_keys_mute_solo_and_switch_the_effects() {
     let mut h = Harness::new(2);
-    let key = |k: egui::Key, pressed| Event::Key {
+    let key = |k: egui::Key, pressed, shift: bool| Event::Key {
         key: k,
         physical_key: Some(k),
         pressed,
         repeat: false,
-        modifiers: egui::Modifiers::SHIFT,
+        modifiers: if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        },
     };
-    let was = h.app.panel.toggle_on("mixer1.mute");
-    h.frame(vec![key(egui::Key::Num1, true)]);
-    h.frame(vec![key(egui::Key::Num1, false)]);
-    assert_ne!(
-        h.app.panel.toggle_on("mixer1.mute"),
-        was,
-        "Shift+1 flips channel 1"
+    let mut tap = |h: &mut Harness, k, shift| {
+        h.frame(vec![key(k, true, shift)]);
+        h.frame(vec![key(k, false, shift)]);
+    };
+    let on = |h: &Harness, c: usize| h.app.panel.toggle_on(&format!("mixer{c}.mute"));
+    let was = on(&h, 1);
+    tap(&mut h, egui::Key::Num1, false);
+    assert_ne!(on(&h, 1), was, "1 flips channel 1");
+    tap(&mut h, egui::Key::Num1, false);
+    assert_eq!(on(&h, 1), was, "and back");
+    tap(&mut h, egui::Key::Num2, true);
+    assert_eq!(
+        (1..=4).map(|c| on(&h, c)).collect::<Vec<_>>(),
+        vec![false, true, false, false],
+        "Shift+2: 303-2 alone"
     );
-    h.frame(vec![key(egui::Key::Num1, true)]);
-    h.frame(vec![key(egui::Key::Num1, false)]);
-    assert_eq!(h.app.panel.toggle_on("mixer1.mute"), was, "and back");
+    tap(&mut h, egui::Key::Num2, true);
+    assert!(
+        (1..=4).all(|c| on(&h, c)),
+        "Shift+2 again: every channel on"
+    );
+    tap(&mut h, egui::Key::F4, false);
+    assert!(!on(&h, 4), "F4 mutes the 909");
     let delay = h.app.panel.toggle_on("delay.on");
-    h.frame(vec![key(egui::Key::Num5, true)]);
-    h.frame(vec![key(egui::Key::Num5, false)]);
+    tap(&mut h, egui::Key::Num5, true);
     assert_ne!(
         h.app.panel.toggle_on("delay.on"),
         delay,
