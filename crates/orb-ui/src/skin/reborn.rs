@@ -208,6 +208,15 @@ fn paint_column(ui: &Ui, view: &View) {
     }
 }
 
+/// The ReBorn drawer on the modern skin (the same table, so the same cut and rows).
+pub fn reborn_modern() -> Arc<RebornSkin> {
+    static SKIN: OnceLock<Arc<RebornSkin>> = OnceLock::new();
+    SKIN.get_or_init(|| {
+        Arc::new(RebornSkin::new(super::svg::modern()).expect("the ReBorn skin's layout"))
+    })
+    .clone()
+}
+
 /// The ReBorn skin over the photo skin.
 pub fn reborn() -> Arc<RebornSkin> {
     static SKIN: OnceLock<Arc<RebornSkin>> = OnceLock::new();

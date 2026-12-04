@@ -1,9 +1,11 @@
-//! The DJ song generator (this fork's addition; plan
+//! The DJ mix generator (this fork's addition; plan
 //! `docs/PLAN_key_tempo_dj_songs_v1.0_2026-12-03.md`, phases 2 and 3, in the fork's project
-//! folder). Generate > DJ Song... makes a new song in song mode, laid out for mixing:
+//! folder). Generate > DJ Mix... makes a new song in song mode, laid out for mixing:
 //!
-//! 1. Intro: drums alone, 8 or 16 bars, built up layer by layer (bass drum; + hats; + snare, clap
-//!    and rim shot; the whole pattern), a fill at its end.
+//! 1. Intro: drums alone, 8 or 16 bars, for the DJ to beat-match on: a bass drum on every beat and
+//!    a clap on 2 and 4 from the first bar (whatever the pattern's own kick does), then the
+//!    pattern's hats over it, then its snare, rim shot and cymbals, then the whole pattern, a fill
+//!    at its end.
 //! 2. 303-1 fades in (its level from 0 over 8 bars, its cutoff opening over 16).
 //! 3. Groove: 303-2 joins (level over 4 bars), the 808 adds percussion.
 //! 4. Build-up: 303-1's cutoff rises, the 808 goes, two bars of fill.
@@ -12,11 +14,12 @@
 //! 7. Breakdown: drums down to the hats, 303-1 alone with its filter closing and opening, a two-bar
 //!    roll back in.
 //! 8. Main again.
-//! 9. Outro: 303-2 goes, 303-1 fades out over 8 bars, drums alone 8 bars, then the bass drum drops
-//!    out for the last 8 bars.
+//! 9. Outro: 303-2 goes, 303-1 fades out over 8 bars, drums alone 8 bars, then the last 8 bars the
+//!    intro's bass drum on every beat and clap on 2 and 4 alone, to mix out on.
 //!
 //! The drum layers are cut from one full 909 pattern by keeping some of its lanes, so they fit
-//! each other; a pattern without a bass drum gets four on the floor. The 808 plays only its
+//! each other; the intro's layers lay them over the beat-match lock (kick on every beat, clap
+//! on 2 and 4); a pattern without a bass drum gets four on the floor. The 808 plays only its
 //! percussion lanes (toms, rim shot, clap, cowbell). Rows fall silent on pattern D8, kept empty.
 //!
 //! Polymeter (phase 3): 303-1 can run in 5-bar phrases (four bars of its line, one of its
@@ -53,9 +56,12 @@ pub const PERC_808: [usize; 6] = [3, 4, 5, 6, 7, 8];
 
 /// The 909's slots.
 pub mod slot {
+    /// The lock: a bass drum on every beat, a clap on 2 and 4.
     pub const KICK: u8 = 0; // A1
+    /// The lock and the pattern's hats.
     pub const KICK_HATS: u8 = 1; // A2
-    pub const NO_TOMS: u8 = 2; // A3: kick, hats, snare, clap, rim
+    /// The lock and the pattern's hats, snare, rim shot and cymbals.
+    pub const NO_TOMS: u8 = 2; // A3
     pub const FULL: u8 = 3; // A4
     pub const FILL: u8 = 4; // A5
     pub const NO_KICK: u8 = 5; // A6
@@ -76,7 +82,7 @@ pub enum Poly {
     Steps(u8),
 }
 
-/// The options of Generate > DJ Song...
+/// The options of Generate > DJ Mix...
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// The intro's bars: 8 or 16.
@@ -96,7 +102,7 @@ impl Default for Options {
     }
 }
 
-/// The patterns of a DJ song, in the link's form (98 bytes a 303, 194 a drum machine).
+/// The patterns of a DJ mix, in the link's form (98 bytes a 303, 194 a drum machine).
 #[derive(Clone, Debug)]
 pub struct Parts {
     pub line: Vec<u8>,
@@ -143,8 +149,28 @@ fn len_of(b: &[u8]) -> usize {
     usize::from(b[1]).clamp(1, 16)
 }
 
-/// The 909's layers cut from `full`: kick, kick + hats, without toms, full, fill, no kick,
-/// hats; a pattern without a bass drum gets one on every beat first.
+/// `b` with the beat-match lock laid over it: a bass drum on every beat and a clap on the
+/// second and fourth (steps 1, 5, 9, 13 and 5, 13 of 16), and no other bass drum, so the kick
+/// is even whatever the pattern's own does. Its length becomes 16 and its shuffle goes, so a
+/// DJ can lock on to it.
+pub fn locked(b: &[u8]) -> Vec<u8> {
+    use c909::*;
+    let mut out = b.to_vec();
+    out[0] = 0;
+    out[1] = 16;
+    for s in 0..16 {
+        let at = 2 + 12 * s;
+        out[at + BD] = u8::from(s % 4 == 0);
+        if s % 8 == 4 {
+            out[at + CP] = 1;
+        }
+    }
+    out
+}
+
+/// The 909's layers cut from `full`: the lock (kick on every beat, clap on 2 and 4), the lock
+/// with the pattern's hats, the lock with its hats, snare, rim shot and cymbals, full, fill, no
+/// kick, hats; a pattern without a bass drum gets one on every beat first.
 pub fn layers_909(full: &[u8]) -> [Vec<u8>; 7] {
     use c909::*;
     let mut full = full.to_vec();
@@ -154,9 +180,9 @@ pub fn layers_909(full: &[u8]) -> [Vec<u8>; 7] {
             full[2 + 12 * s + BD] = 1;
         }
     }
-    let kick = keep_lanes(&full, &[BD]);
-    let kick_hats = keep_lanes(&full, &[BD, CH, OH]);
-    let no_toms = keep_lanes(&full, &[BD, CH, OH, SD, CP, RS, CC, RC]);
+    let kick = locked(&keep_lanes(&full, &[]));
+    let kick_hats = locked(&keep_lanes(&full, &[CH, OH]));
+    let no_toms = locked(&keep_lanes(&full, &[CH, OH, SD, RS, CC, RC]));
     let mut fill = full.clone();
     for s in len.saturating_sub(4)..len {
         fill[2 + 12 * s + SD] = 1;
@@ -359,15 +385,17 @@ pub fn arrange(o: &Options, sound: &Sound) -> (Vec<Section>, [Vec<rbs::Event>; 9
     tl.pat(0, bar + 8, SILENT);
     tl.pat(2, bar + 8, SILENT);
     drums(&mut tl, bar + 8, 8, FULL);
-    drums(&mut tl, bar + 16, 8, NO_KICK);
-    section("Outro (303s out, drums, no bass drum)", bar, 24);
+    for b in 16..24 {
+        tl.pat(3, bar + b, KICK);
+    }
+    section("Outro (303s out, drums, kick and clap to mix out)", bar, 24);
     bar += 24;
     // the end: silence
     tl.pat(3, bar, SILENT);
     (sections, tl.sorted(), bar)
 }
 
-/// `song` with the DJ song's patterns, tracks and song mode: every pattern of the four rows
+/// `song` with the DJ mix's patterns, tracks and song mode: every pattern of the four rows
 /// replaced (the slots used, the rest empty), the effects' tracks emptied. The sound (knobs,
 /// mixer, effects) stays as `song` has it.
 pub fn build(song: &mut rbs::Song, parts: &Parts, o: &Options, sound: &Sound) -> Vec<Section> {
@@ -467,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn the_form_starts_with_drums_and_ends_without_the_bass_drum() {
+    fn the_form_starts_and_ends_on_kick_and_clap() {
         let (sections, tracks, end) = arrange(&Options::default(), &sound());
         assert_eq!(sections[0].bars, 16);
         assert_eq!(end, 16 + 16 + 16 + 8 + 8 + 32 + 16 + 32 + 24);
@@ -484,8 +512,8 @@ mod tests {
             .collect();
         assert_eq!(lv[0].value, 0);
         assert!(lv.iter().any(|e| e.value == 100));
-        // the last 8 bars: no bass drum, 303s silent; then silence
-        assert_eq!(at(&tracks, 3, end - 4), Some(slot::NO_KICK));
+        // the last 8 bars: the lock alone, 303s silent; then silence
+        assert_eq!(at(&tracks, 3, end - 4), Some(slot::KICK));
         assert_eq!(at(&tracks, 0, end - 4), Some(SILENT));
         assert_eq!(at(&tracks, 3, end), Some(SILENT));
         for t in &tracks {
@@ -520,6 +548,15 @@ mod tests {
         let l = layers_909(&full);
         assert!(!lane_empty(&l[0], c909::BD));
         assert!(lane_empty(&l[0], c909::CH));
+        // the lock: kick on every beat, clap on 2 and 4, nothing else, 16 steps, no shuffle
+        for layer in &l[..3] {
+            let hits = |j: usize| -> Vec<usize> {
+                (0..16).filter(|&s| layer[2 + 12 * s + j] != 0).collect()
+            };
+            assert_eq!(hits(c909::BD), vec![0, 4, 8, 12]);
+            assert_eq!(hits(c909::CP), vec![4, 12]);
+            assert_eq!(&layer[..2], &[0, 16]);
+        }
         assert!(!lane_empty(&l[1], c909::CH));
         assert!(lane_empty(&l[1], c909::SD));
         assert!(lane_empty(&l[5], c909::BD));
@@ -560,7 +597,7 @@ mod tests {
     }
 }
 
-/// Where a DJ song's patterns come from.
+/// Where a DJ mix's patterns come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Source {
     /// The pattern library: songs near the current tempo, the 303s in one key.
@@ -570,7 +607,7 @@ pub enum Source {
     Generated,
 }
 
-/// Generate > DJ Song...: the window and its choices, and a song waiting for the question
+/// Generate > DJ Mix...: the window and its choices, and a song waiting for the question
 /// about unsaved changes.
 #[derive(Default)]
 pub struct State {
@@ -585,7 +622,7 @@ pub struct State {
 use crate::app::App;
 
 impl App {
-    /// The patterns of a DJ song: from the library (when it has them) or the generator.
+    /// The patterns of a DJ mix: from the library (when it has them) or the generator.
     pub fn dj_parts(&mut self) -> Parts {
         let style = &crate::stylegen::styles()[self.gen_style];
         let tempo = Some(self.panel.transport.tempo.max(1) as u32);
@@ -648,7 +685,7 @@ impl App {
         parts
     }
 
-    /// Generate > DJ Song...: the Generate button. Builds the song from the open one's sound
+    /// Generate > DJ Mix...: the Generate button. Builds the song from the open one's sound
     /// and tempo and opens it (Untitled, modified); with unsaved changes it asks first.
     pub fn generate_dj_song(&mut self) {
         let Some(link) = &self.link else {
@@ -667,14 +704,14 @@ impl App {
         let bytes = match song.write() {
             Ok(b) => b,
             Err(e) => {
-                self.fail(format!("DJ Song: {e:?}"));
+                self.fail(format!("DJ Mix: {e:?}"));
                 return;
             }
         };
-        let opened = match crate::session::open_bytes(&bytes, "DJ Song") {
+        let opened = match crate::session::open_bytes(&bytes, "DJ Mix") {
             Ok(o) => o,
             Err(e) => {
-                self.fail(format!("DJ Song: {e}"));
+                self.fail(format!("DJ Mix: {e}"));
                 return;
             }
         };
@@ -684,7 +721,7 @@ impl App {
             .map_or(String::new(), |k| format!(", {}", k.name()));
         self.dj.pending = Some(opened);
         self.dj.status = Some(format!(
-            "DJ Song: {bars} bars at {:.0} BPM{key} (song mode)",
+            "DJ Mix: {bars} bars at {:.0} BPM{key} (song mode)",
             self.panel.transport.tempo as f64 / 1000.0
         ));
         if self.asks_to_save() {
@@ -694,7 +731,7 @@ impl App {
         }
     }
 
-    /// Opens the DJ song made last (after the question about unsaved changes).
+    /// Opens the DJ mix made last (after the question about unsaved changes).
     pub(crate) fn dj_open_pending(&mut self) {
         if let Some(opened) = self.dj.pending.take() {
             self.adopt_untitled(opened);
@@ -706,7 +743,7 @@ impl App {
         }
     }
 
-    /// Generate > DJ Song...: the window.
+    /// Generate > DJ Mix...: the window.
     pub(crate) fn dj_window_ui(&mut self, ctx: &egui::Context) {
         if !self.dj.window {
             return;
@@ -720,7 +757,7 @@ impl App {
                 .library_folder()
                 .is_some_and(|d| d.join(crate::library::META).exists());
         let st = &mut self.dj;
-        egui::Window::new("DJ Song")
+        egui::Window::new("DJ Mix")
             .id(egui::Id::unique("orb dj song window"))
             .open(&mut open)
             .collapsible(false)
@@ -803,7 +840,7 @@ impl App {
                     ui.label("No pattern library yet: Options > Pattern Library... to scan.");
                 }
                 ui.separator();
-                if ui.button("Generate DJ Song").clicked() {
+                if ui.button("Generate DJ Mix").clicked() {
                     go = true;
                 }
             });

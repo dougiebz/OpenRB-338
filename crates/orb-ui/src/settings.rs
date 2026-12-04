@@ -144,7 +144,12 @@ impl AudioChoice {
 
 /// The looks the plugin's editor offers (its View menu; this fork's): the maintainer's vector
 /// panel (Modern), the photo panel and ReBorn.
-pub const PLUGIN_THEMES: [Theme; 3] = [Theme::Modern, Theme::Photo, Theme::Reborn];
+pub const PLUGIN_THEMES: [Theme; 4] = [
+    Theme::Modern,
+    Theme::Photo,
+    Theme::Reborn,
+    Theme::RebornModern,
+];
 
 /// The buffer sizes and rates a file may hold: anything else is skipped.
 const AUDIO_BUFFERS: std::ops::RangeInclusive<i64> = 16..=65536;
@@ -164,6 +169,8 @@ pub enum Theme {
     /// This fork's ReBorn look: the photo panel widened by a grid editor for each row
     /// (`skin::reborn`).
     Reborn,
+    /// This fork's ReBorn drawer on the modern panel (`skin::reborn::reborn_modern`).
+    RebornModern,
 }
 
 impl Theme {
@@ -174,6 +181,30 @@ impl Theme {
             Theme::Classic => "classic",
             Theme::Photo => "photo",
             Theme::Reborn => "reborn",
+            Theme::RebornModern => "reborn-modern",
+        }
+    }
+
+    /// Whether this is one of this fork's ReBorn looks (the drawer open).
+    pub fn is_reborn(self) -> bool {
+        matches!(self, Theme::Reborn | Theme::RebornModern)
+    }
+
+    /// The panel's look without the ReBorn drawer: Photo for ReBorn, Modern for ReBorn Modern.
+    pub fn base(self) -> Theme {
+        match self {
+            Theme::Reborn => Theme::Photo,
+            Theme::RebornModern => Theme::Modern,
+            t => t,
+        }
+    }
+
+    /// The look with the ReBorn drawer open: on the modern panel for Modern, else on the photo
+    /// panel (Classic's bitmap panel has no drawer).
+    pub fn with_reborn(self) -> Theme {
+        match self.base() {
+            Theme::Modern => Theme::RebornModern,
+            _ => Theme::Reborn,
         }
     }
 
@@ -183,6 +214,7 @@ impl Theme {
             "classic" => Some(Theme::Classic),
             "photo" => Some(Theme::Photo),
             "reborn" => Some(Theme::Reborn),
+            "reborn-modern" => Some(Theme::RebornModern),
             _ => None,
         }
     }

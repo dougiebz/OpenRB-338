@@ -169,7 +169,7 @@ pub struct App {
     pub(crate) remote_window: bool,
     /// The pattern library ([`crate::library`]; this fork's addition).
     pub lib: crate::library::State,
-    /// Generate > DJ Song... ([`crate::djsong`]; this fork's addition).
+    /// Generate > DJ Mix... ([`crate::djsong`]; this fork's addition).
     pub dj: crate::djsong::State,
     /// Edit > Full-Size Pattern Editor ([`crate::big_editor`]; this fork's addition).
     pub big_editor: crate::big_editor::BigEditor,
@@ -517,8 +517,8 @@ impl App {
     pub fn toggle_reborn(&mut self) {
         use crate::settings::Theme;
         let now = self.theme();
-        if now == Theme::Reborn {
-            let back = self.before_reborn.unwrap_or(Theme::Photo);
+        if now.is_reborn() {
+            let back = self.before_reborn.unwrap_or(now.base());
             let back = if self.is_plugin() && !crate::settings::PLUGIN_THEMES.contains(&back) {
                 Theme::Photo
             } else {
@@ -527,7 +527,7 @@ impl App {
             self.set_theme(back);
         } else {
             self.before_reborn = Some(now);
-            self.set_theme(Theme::Reborn);
+            self.set_theme(now.with_reborn());
         }
     }
 
@@ -599,6 +599,7 @@ impl App {
                 crate::settings::Theme::Modern,
                 crate::settings::Theme::Photo,
                 crate::settings::Theme::Reborn,
+                crate::settings::Theme::RebornModern,
             ];
             if self.fade.is_none() && !is(&want) && ours.into_iter().any(|t| is(&skin_of(t))) {
                 self.skin = want.clone();
@@ -1737,6 +1738,7 @@ fn first_frame_id() -> egui::Id {
 pub fn skin_of(theme: crate::settings::Theme) -> Arc<dyn Skin> {
     match theme {
         crate::settings::Theme::Reborn => crate::skin::reborn::reborn(),
+        crate::settings::Theme::RebornModern => crate::skin::reborn::reborn_modern(),
         t => crate::skin::svg::of_theme(t),
     }
 }
@@ -2054,7 +2056,7 @@ impl App {
             }
         }
         // this fork's ReBorn grid editors, in the skin's inserted column (input and drawing)
-        if fading.is_none() && self.theme() == crate::settings::Theme::Reborn {
+        if fading.is_none() && self.theme().is_reborn() {
             let input = self.browser.is_none() && !self.asking() && !self.error_open();
             self.reborn_ui(ui, &view, input);
         }
