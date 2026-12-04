@@ -389,6 +389,26 @@ fn the_menu_bar_icon_opens_and_closes_reborn() {
     assert_eq!(app.theme(), Theme::Photo);
 }
 
+/// This fork's lane generator buttons: GEN writes a generated pattern on its row only, and <
+/// brings back the row's earlier one.
+#[test]
+fn the_lane_buttons_generate_for_their_row() {
+    use orb_ui::reborn::LaneButton;
+    let mut h = Harness::new();
+    let before = [h.pattern(0), h.pattern(2)];
+    h.click(h.spot(2, Spot::Lane(LaneButton::Generate)).center());
+    let first = h.pattern(2);
+    assert_ne!(first, before[1], "GEN on the 808's row writes its pattern");
+    assert_eq!(h.pattern(0), before[0], "303-1 untouched");
+    h.click(h.spot(2, Spot::Lane(LaneButton::Generate)).center());
+    assert_ne!(h.pattern(2), first);
+    h.click(h.spot(2, Spot::Lane(LaneButton::Back)).center());
+    assert_eq!(h.pattern(2), first, "< brings back the first");
+    // a 303 row has them too
+    h.click(h.spot(0, Spot::Lane(LaneButton::Generate)).center());
+    assert_ne!(h.pattern(0), before[0]);
+}
+
 /// This fork's drawer handle: a tab on the seam beside the 909 opens the ReBorn drawer and,
 /// moved to the drawer's edge, closes it again.
 #[test]

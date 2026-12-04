@@ -26,7 +26,7 @@ use crate::app::{App, View};
 use crate::drum_editor::{AC, DRUMS, DrumAct, Entry, Machine, cell};
 use crate::editor_frame::STEPS;
 use crate::pattern_editor::{self as pe, Act, Flag, PITCHES};
-use crate::row_menu::{self, MenuInfo, Target};
+use crate::row_menu::{self, MenuInfo, RowCmd, Target};
 use crate::skin::reborn::{ORANGE, PRINT, RED, screen};
 
 /// The inset of a grid editor in its display, in panel pixels.
@@ -78,6 +78,66 @@ pub enum Spot {
     TransposeUp,
     /// The 909's entry switch.
     Entry(Entry),
+    /// This fork's lane generator buttons in the header: GEN (a pattern in the Generate menu's
+    /// style), < and > (the row's generator history), LIB (a library pattern matching the key
+    /// and tempo), SND (the sound of that library pattern's song).
+    Lane(LaneButton),
+}
+
+/// A lane generator button of a row's header ([`Spot::Lane`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneButton {
+    Generate,
+    Back,
+    Forward,
+    Library,
+    Sound,
+}
+
+impl LaneButton {
+    pub const ALL: [LaneButton; 5] = [
+        LaneButton::Generate,
+        LaneButton::Back,
+        LaneButton::Forward,
+        LaneButton::Library,
+        LaneButton::Sound,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            LaneButton::Generate => "GEN",
+            LaneButton::Back => "<",
+            LaneButton::Forward => ">",
+            LaneButton::Library => "LIB",
+            LaneButton::Sound => "SND",
+        }
+    }
+
+    fn tip(self) -> &'static str {
+        match self {
+            LaneButton::Generate => "Generate a pattern for this row in the Generate menu's style",
+            LaneButton::Back => "This row's previous generated pattern",
+            LaneButton::Forward => "This row's next generated pattern",
+            LaneButton::Library => {
+                "A library pattern for this row from songs near this tempo (a 303's in the \
+                 other 303's key)"
+            }
+            LaneButton::Sound => {
+                "This row's sound as it was in the song its library pattern came from"
+            }
+        }
+    }
+
+    /// The row command the button runs ([`App::row_cmd`]).
+    pub fn cmd(self) -> RowCmd {
+        match self {
+            LaneButton::Generate => RowCmd::GeneratePattern,
+            LaneButton::Back => RowCmd::GenStep(false),
+            LaneButton::Forward => RowCmd::GenStep(true),
+            LaneButton::Library => RowCmd::Library(crate::library::LibCmd::MatchingPattern),
+            LaneButton::Sound => RowCmd::Library(crate::library::LibCmd::PatternSound),
+        }
+    }
 }
 
 /// The grid editors' state between frames, kept by the app.
@@ -135,6 +195,8 @@ enum Ask {
         semi: i32,
     },
     NoteRelease,
+    /// This fork's lane generator buttons: a row command on the row's pattern.
+    Cmd(RowCmd),
 }
 
 /// The mouse on a grid in a frame.
@@ -526,15 +588,18 @@ impl App {
             .right();
         }
         if bytes[0] != 0 {
-            text(
+            after = text(
                 ui,
                 pos2(after + 6.0 * s, cy),
                 egui::Align2::LEFT_CENTER,
                 "SHUFFLE",
                 t * 0.8,
                 RED,
-            );
+            )
+            .right();
         }
+        // where the controls at the right start, for the lane buttons between
+        let mut limit = head.right();
         // the length at the right: "LEN" < n >
         let aw = 9.0 * s;
         let up = Rect::from_center_size(pos2(head.right() - aw / 2.0, cy), vec2(aw, HEAD_H * s));
@@ -558,6 +623,7 @@ impl App {
         );
         g.buttons.push((Spot::LengthDown, down));
         g.buttons.push((Spot::LengthUp, up));
+        limit = limit.min(down.left() - 18.0 * s);
         let mut new_len = None;
         if arrow(ui, id("len-"), down, false, input && len > 1) {
             new_len = Some(len - 1);
@@ -629,6 +695,7 @@ impl App {
             );
             g.buttons.push((Spot::TransposeDown, td));
             g.buttons.push((Spot::TransposeUp, tu));
+            limit = limit.min(td.left() - 18.0 * s);
             if varrow(ui, id("trn-"), td, false, input) {
                 asks.push(Ask::Synth(Act::Transpose { up: false }));
             }
@@ -674,6 +741,51 @@ impl App {
                 g.buttons.push((Spot::Entry(e), b));
                 if input && resp.clicked() {
                     asks.push(Ask::Drum(DrumAct::Entry(e)));
+                }
+                limit = limit.min(b.left() - 4.0 * s);
+            }
+        }
+        // this fork's lane generator buttons, after the key (and the shuffle), as many as fit
+        {
+            let mut x = after + 8.0 * s;
+            for lb in LaneButton::ALL {
+                let w = if lb.label().len() == 1 { 9.0 } else { 16.0 } * s;
+                if x + w > limit {
+                    break;
+                }
+                let b = Rect::from_min_size(
+                    pos2(x, head.top() + 1.0 * s),
+                    vec2(w, head.height() - 2.0 * s),
+                );
+                x += w + 2.0 * s;
+                let on = match lb {
+                    LaneButton::Back => info.history.is_some_and(|(n, _)| n > 1),
+                    LaneButton::Forward => info.history.is_some_and(|(n, of)| n < of),
+                    _ => true,
+                };
+                let resp = ui.interact(b, id(lb.label()), Sense::click());
+                let fill = if on && input && resp.hovered() {
+                    Color32::from_white_alpha(34)
+                } else {
+                    Color32::from_white_alpha(12)
+                };
+                ui.painter().rect_filled(b, CornerRadius::same(2), fill);
+                let ink = match lb {
+                    _ if !on => PRINT.gamma_multiply(0.35),
+                    LaneButton::Generate | LaneButton::Library => ORANGE,
+                    _ => PRINT,
+                };
+                text(
+                    ui,
+                    b.center(),
+                    egui::Align2::CENTER_CENTER,
+                    lb.label(),
+                    t * 0.75,
+                    ink,
+                );
+                g.buttons.push((Spot::Lane(lb), b));
+                if input && on && resp.on_hover_text(lb.tip()).clicked() {
+                    asks.push(Ask::Cmd(lb.cmd()));
                 }
             }
         }
@@ -956,6 +1068,10 @@ impl App {
                     }
                 }
                 (Ask::NoteRelease, None) => self.reborn.rows[r].paint = None,
+                (Ask::Cmd(c), _) => {
+                    let p = self.panel.rows[r].pattern;
+                    self.row_cmd(r, p, c);
+                }
                 _ => {}
             }
         }
