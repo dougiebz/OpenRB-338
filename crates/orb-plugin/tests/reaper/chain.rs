@@ -372,7 +372,7 @@ pub fn effect_state(e: Effect, values: &[i32]) -> String {
     }))
     .unwrap();
     let line = format!(
-        "<VST \"VST3: {} (OpenRB-338)\" OpenRB-338.vst3 0 \"\" {}{{{}}} \"\"",
+        "<VST \"VST3: {} (Reboot)\" OpenRB-338.vst3 0 \"\" {}{{{}}} \"\"",
         e.name(),
         reaper_id(e),
         class_id(e)
@@ -471,7 +471,7 @@ pub fn project(bytes: &[u8], stems: bool) -> Result<Project, String> {
         "    NCHAN {INSTRUMENT_CHANNELS}\n    MAINSEND 0 0\n"
     ));
     let line = format!(
-        "<VST \"VST3i: OpenRB-338 (OpenRB-338) ({INSTRUMENT_CHANNELS} out)\" OpenRB-338.vst3 0 \
+        "<VST \"VST3i: Reboot Groovebox (Reboot) ({INSTRUMENT_CHANNELS} out)\" OpenRB-338.vst3 0 \
          \"\" {INSTRUMENT_ID}{{EFAB08AFB39D43998A803DC1F84ED3D6}} \"\""
     );
     let mut b = vst_block(

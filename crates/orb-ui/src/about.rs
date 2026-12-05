@@ -32,8 +32,9 @@ const ICON_Y: f32 = 28.0;
 /// The first text row's top: 6 below task-138's, so the version line clears the plate.
 const ROW0: f32 = 110.0;
 
-/// The name of the app.
-pub const NAME: &str = "OpenRB-338";
+/// The name of the app: this fork's, Reboot Groovebox (Doug 2026-12-05), built on OpenRB-338
+/// (the project page below is the maintainer's).
+pub const NAME: &str = "Reboot Groovebox";
 /// The project page.
 pub const URL: &str = "https://pingw33n.github.io/OpenRB-338/";
 /// The user's public collections, shown under the project page as `label url` (task-138).

@@ -2275,7 +2275,8 @@ impl App {
     /// The text of the window's title: the song's name, marked when modified.
     pub fn title_text(&self) -> String {
         format!(
-            "OpenRB-338 - {}{}",
+            "{} - {}{}",
+            crate::about::NAME,
             self.doc.name(),
             if self.doc.modified { " *" } else { "" }
         )
