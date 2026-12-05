@@ -251,7 +251,7 @@ pub fn mcp(msg: &Value, call: &dyn Fn(&str, Value) -> Result<Value, String>) -> 
                 .unwrap_or_else(|| json!("2025-06-18")),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "openrb-338", "version": crate::about::VERSION },
-            "instructions": "Drives OpenRB-338 (two TB-303s, a TR-808, a TR-909): get_state first; \
+            "instructions": "Drives Reboot Groovebox (two TB-303s, a TR-808, a TR-909): get_state first; \
                 patterns are rows 0 303-1, 1 303-2, 2 808, 3 909; values are 0..127.",
         }),
         "ping" => json!({}),

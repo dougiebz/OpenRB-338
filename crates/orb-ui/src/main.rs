@@ -459,7 +459,7 @@ fn renderer_name(r: Renderer) -> &'static str {
 /// at that size instead.
 fn native_options(renderer: Renderer, size: [f32; 2], sized: bool) -> eframe::NativeOptions {
     let viewport = egui::ViewportBuilder::default()
-        .with_title("OpenRB-338")
+        .with_title(orb_ui::about::NAME)
         .with_app_id("OpenRB-338")
         .with_icon(Arc::new(orb_ui::art::app_icon(256)))
         // the menu bar is above the panel
@@ -516,7 +516,7 @@ fn backend_hint(e: &eframe::Error) -> Option<&'static str> {
 /// What the user is told when the window cannot be made: eframe's error of each renderer
 /// tried, and for a wgpu error that found no adapter how to pick another backend.
 fn start_error_text(failed: &[(Renderer, eframe::Error)]) -> String {
-    let mut text = String::from("OpenRB-338 could not open its window");
+    let mut text = format!("{} could not open its window", orb_ui::about::NAME);
     match failed {
         [] => text.push('.'),
         [(_, e)] => text.push_str(&format!(": {e}")),
@@ -548,7 +548,7 @@ fn report_start_error(failed: &[(Renderer, eframe::Error)]) {
     if !orb_ui::crash::no_dialog() {
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("OpenRB-338")
+            .set_title(orb_ui::about::NAME)
             .set_description(text)
             .set_buttons(rfd::MessageButtons::Ok)
             .show();
@@ -633,7 +633,7 @@ mod tests {
         let glow = eframe::Error::NoGlutinConfigs(Default::default(), "no OpenGL".into());
         let t = start_error_text(&[(Renderer::Wgpu, device_lost()), (Renderer::Glow, glow)]);
         assert!(
-            t.starts_with("OpenRB-338 could not open its window.\n\nWith wgpu: "),
+            t.starts_with("Reboot Groovebox could not open its window.\n\nWith wgpu: "),
             "{t}"
         );
         assert!(t.contains(&device_lost().to_string()), "{t}");

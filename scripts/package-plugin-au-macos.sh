@@ -83,11 +83,12 @@ pb=/usr/libexec/PlistBuddy
 i=0
 while entry=$("$pb" -c "Print :AudioComponents:$i:name" "$plist" 2>/dev/null); do
     case $entry in
-        "$name: $name") type=aumu; subtype=Rb38 ;;
-        "$name: $name PCF") type=aufx; subtype=RbPc ;;
-        "$name: $name Delay") type=aufx; subtype=RbDl ;;
-        "$name: $name Distortion") type=aufx; subtype=RbDs ;;
-        "$name: $name Compressor") type=aufx; subtype=RbCm ;;
+        # this fork's names (Reboot Groovebox, 2026-12-05); the codes never change
+        "Reboot: Reboot Groovebox") type=aumu; subtype=Rb38 ;;
+        "Reboot: Reboot PCF") type=aufx; subtype=RbPc ;;
+        "Reboot: Reboot Delay") type=aufx; subtype=RbDl ;;
+        "Reboot: Reboot Distortion") type=aufx; subtype=RbDs ;;
+        "Reboot: Reboot Compressor") type=aufx; subtype=RbCm ;;
         *) echo "an Audio Unit entry this script does not know: $entry" >&2; exit 1 ;;
     esac
     have=$("$pb" -c "Print :AudioComponents:$i:type" "$plist")

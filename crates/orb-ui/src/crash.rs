@@ -198,7 +198,7 @@ pub fn box_text(message: &str, location: Option<&str>, log: &Result<PathBuf, Str
         Err(e) => format!("The crash log could not be saved: {e}."),
     };
     format!(
-        "OpenRB-338 stopped because of an internal error. {saved}\n\n{message}{at}\n\n\
+        "Reboot Groovebox stopped because of an internal error. {saved}\n\n{message}{at}\n\n\
          Unsaved changes were lost."
     )
 }
@@ -318,7 +318,7 @@ fn handle(version: &str, info: &PanicHookInfo) {
     if !no_dialog() {
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("OpenRB-338")
+            .set_title(crate::about::NAME)
             .set_description(box_text(&message, location.as_deref(), &log))
             .set_buttons(rfd::MessageButtons::Ok)
             .show();
@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn the_box_names_the_log_and_the_lost_work() {
         let t = box_text("boom", Some("a.rs:1:2"), &Ok("/l/crash.log".into()));
-        assert!(t.starts_with("OpenRB-338 stopped because of an internal error."));
+        assert!(t.starts_with("Reboot Groovebox stopped because of an internal error."));
         assert!(t.contains("A crash log was saved to /l/crash.log."));
         assert!(t.contains("boom (a.rs:1:2)"));
         assert!(t.contains("Unsaved changes were lost."));

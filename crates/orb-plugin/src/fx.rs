@@ -169,10 +169,10 @@ impl Effect {
     /// The plugin's name.
     pub const fn name(self) -> &'static str {
         match self {
-            Effect::Pcf => "OpenRB-338 PCF",
-            Effect::Distortion => "OpenRB-338 Distortion",
-            Effect::Delay => "OpenRB-338 Delay",
-            Effect::Compressor => "OpenRB-338 Compressor",
+            Effect::Pcf => "Reboot PCF",
+            Effect::Distortion => "Reboot Distortion",
+            Effect::Delay => "Reboot Delay",
+            Effect::Compressor => "Reboot Compressor",
         }
     }
 

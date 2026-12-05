@@ -47,9 +47,9 @@ use crate::instance::OrbParams;
 use crate::midi_out::OutNote;
 
 /// The plugin's name, permanent after the first release (task-185).
-pub const NAME: &str = "OpenRB-338";
+pub const NAME: &str = "Reboot Groovebox";
 /// The vendor, permanent.
-pub const VENDOR: &str = "OpenRB-338";
+pub const VENDOR: &str = "Reboot";
 /// The CLAP id, permanent.
 pub const CLAP_ID: &str = "io.github.pingw33n.openrb-338";
 /// The VST3 class id, the GUID EFAB08AF-B39D-4399-8A80-3DC1F84ED3D6 made once with `uuidgen`
@@ -354,7 +354,7 @@ impl Plugin for OrbPlugin {
 
 impl ClapPlugin for OrbPlugin {
     const CLAP_ID: &'static str = CLAP_ID;
-    const CLAP_DESCRIPTION: Option<&'static str> = Some("OpenRB-338");
+    const CLAP_DESCRIPTION: Option<&'static str> = Some("Reboot Groovebox, built on OpenRB-338");
     const CLAP_MANUAL_URL: Option<&'static str> = Some(URL);
     const CLAP_SUPPORT_URL: Option<&'static str> = Some(URL);
     const CLAP_FEATURES: &'static [ClapFeature] = &[

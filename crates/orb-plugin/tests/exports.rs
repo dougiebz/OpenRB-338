@@ -227,8 +227,8 @@ fn the_clap_entry_has_the_identity_and_plays_a_restored_song() {
         assert_eq!((f.get_plugin_count.unwrap())(factory), 5);
         let d = &*(f.get_plugin_descriptor.unwrap())(factory, 0);
         assert_eq!(text(d.id), "io.github.pingw33n.openrb-338");
-        assert_eq!(text(d.name), "OpenRB-338");
-        assert_eq!(text(d.vendor), "OpenRB-338");
+        assert_eq!(text(d.name), "Reboot Groovebox");
+        assert_eq!(text(d.vendor), "Reboot");
         assert_eq!(text(d.url), "https://pingw33n.github.io/OpenRB-338/");
         let mut features = Vec::new();
         let mut fp = d.features;
@@ -874,7 +874,7 @@ fn the_vst3_factory_has_the_identity() {
         let vt = &*(*f).vtbl;
         let mut fi: PFactoryInfo = std::mem::zeroed();
         assert_eq!((vt.getFactoryInfo)(f, &mut fi), kResultOk);
-        assert_eq!(chars(&fi.vendor), "OpenRB-338");
+        assert_eq!(chars(&fi.vendor), "Reboot");
         assert_eq!(chars(&fi.url), "https://pingw33n.github.io/OpenRB-338/");
         assert!((vt.countClasses)(f) >= 1);
         let mut f2: *mut c_void = null_mut();
@@ -897,10 +897,10 @@ fn the_vst3_factory_has_the_identity() {
         if !cfg!(windows) {
             assert_eq!(cid, guid);
         }
-        assert_eq!(chars(&ci.name), "OpenRB-338");
+        assert_eq!(chars(&ci.name), "Reboot Groovebox");
         assert_eq!(chars(&ci.category), "Audio Module Class");
         assert_eq!(chars(&ci.subCategories), "Instrument|Synth");
-        assert_eq!(chars(&ci.vendor), "OpenRB-338");
+        assert_eq!(chars(&ci.vendor), "Reboot");
         // the About box's version string, not Cargo's 0.1.0 (task-291). The date and minute are
         // not compared with the About box's: the cdylib and this test binary are built at
         // different times, so their build minutes differ. The shape and the git part are.
@@ -1255,7 +1255,7 @@ fn the_effect_plugins_are_classes_of_the_bundle() {
         assert_eq!(((*(*f2).vtbl).getClassInfo2)(f2, 0, &mut ci), kResultOk);
         assert_eq!(
             chars(&ci.name),
-            "OpenRB-338",
+            "Reboot Groovebox",
             "the instrument is the first class"
         );
         for (i, (e, id, guid, sub)) in classes.into_iter().enumerate() {
@@ -1272,7 +1272,7 @@ fn the_effect_plugins_are_classes_of_the_bundle() {
             assert_eq!(chars(&ci.name), e.name());
             assert_eq!(chars(&ci.category), "Audio Module Class");
             assert_eq!(chars(&ci.subCategories), sub);
-            assert_eq!(chars(&ci.vendor), "OpenRB-338");
+            assert_eq!(chars(&ci.vendor), "Reboot");
 
             let obj = create_instance(f, &ci.cid, &vst3::Steinberg::Vst::IComponent_iid);
             let component = ComPtr::<IComponent>::from_raw(obj as *mut IComponent).unwrap();

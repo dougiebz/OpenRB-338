@@ -517,7 +517,7 @@ fn render_project(
         lines.len()
     );
     assert!(
-        text.contains("1476801187{EFAB08AFB39D43998A803DC1F84ED3D6,OpenRB-338 (OpenRB-338)"),
+        text.contains("1476801187{EFAB08AFB39D43998A803DC1F84ED3D6,Reboot Groovebox (Reboot)"),
         "{id}: the instrument's class in {cache}"
     );
     let mut files = BTreeMap::new();
@@ -1018,14 +1018,14 @@ fn the_chain_projects_are_made() {
         assert_eq!(p.frames, 4 * 88_200, "{name}: 4 bars at 120 BPM");
         let count = |s: &str| p.rpp.matches(s).count();
         assert_eq!(count("<TRACK\n"), 6, "{name}");
-        assert_eq!(count("VST3i: OpenRB-338 (OpenRB-338)"), 1, "{name}");
+        assert_eq!(count("VST3i: Reboot Groovebox (Reboot)"), 1, "{name}");
         for (fx, n) in [
             ("Distortion", 4),
             ("PCF", 4),
             ("Delay", 1),
             ("Compressor", 5),
         ] {
-            assert_eq!(count(&format!("VST3: OpenRB-338 {fx} ")), n, "{name}: {fx}");
+            assert_eq!(count(&format!("VST3: Reboot {fx} ")), n, "{name}: {fx}");
         }
         // the send bus: the four device tracks (1..4) send to it after their fader and pan
         let bus = &p.rpp[p.rpp.find("NAME \"Delay\"").unwrap()..];
@@ -1036,14 +1036,14 @@ fn the_chain_projects_are_made() {
             );
         }
         assert!(
-            bus.find("VST3: OpenRB-338 Delay ").is_some(),
+            bus.find("VST3: Reboot Delay ").is_some(),
             "{name}: the bus's Delay"
         );
         // in the first device track (the master's compressor comes before the tracks)
         let track = &p.rpp[p.rpp.find("NAME \"303-1\"").unwrap()..];
         let order: Vec<usize> = ["Distortion", "PCF", "Compressor"]
             .iter()
-            .map(|fx| track.find(&format!("VST3: OpenRB-338 {fx} ")).unwrap())
+            .map(|fx| track.find(&format!("VST3: Reboot {fx} ")).unwrap())
             .collect();
         assert!(order.is_sorted(), "{name}: the inserts' order");
         assert!(p.rpp.contains("PANMODE 0\n") && p.rpp.contains("PANLAW 1\n"));
