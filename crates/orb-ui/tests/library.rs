@@ -251,6 +251,14 @@ fn write_a_dj_song() {
             .and_then(|s| s.parse().ok())
             .unwrap_or(7),
     );
+    // this fork's learned knob rides follow the Generate menu's style: ORB_DJ_STYLE picks it by
+    // its id ("acid", "techno", ...)
+    if let Ok(id) = std::env::var("ORB_DJ_STYLE") {
+        h.app.gen_style = orb_ui::stylegen::styles()
+            .iter()
+            .position(|s| s.id == id)
+            .expect("ORB_DJ_STYLE: a style id");
+    }
     h.app.generate_dj_song();
     h.frame(vec![]);
     h.frame(vec![]);

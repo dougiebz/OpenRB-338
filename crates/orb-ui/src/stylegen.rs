@@ -83,6 +83,115 @@ pub struct Style {
     knobs808: HashMap<String, Quantiles>,
     knobs909: HashMap<String, Quantiles>,
     fx: Fx,
+    /// How the style's songs ride their knobs in song mode, the most ridden control first
+    /// (this fork's addition; empty in a table written before the rides were learned).
+    #[serde(default)]
+    pub rides: Vec<Ride>,
+}
+
+/// One control's learned knob rides in a style: statistics of the recorded automation of the
+/// style's songs (the analysis tools' `rides.py` has the method). The fixed-length lists are
+/// shares in the order of [`RIDE_BARS`], [`RideShape::ALL`], [`RIDE_PERIODS`] and
+/// [`RidePlace::ALL`].
+#[derive(Clone, Debug, Deserialize)]
+pub struct Ride {
+    /// The control, for people reading the table: "303-1.cutoff", "909.snare_level", ...
+    pub name: String,
+    /// The song track (`rbs::TRACK_NAMES` index) and its controller id.
+    pub track: u8,
+    pub ctrl: u8,
+    /// The share of the style's songs that ride it at least once.
+    pub songs: f64,
+    /// How many times a song that rides it does (the median).
+    pub per_song: u32,
+    pub bars: Vec<f64>,
+    pub shape: Vec<f64>,
+    pub period: Vec<f64>,
+    /// How far a ride moves the knob, as a fraction of 0..127.
+    pub depth: Quantiles,
+    pub place: Vec<f64>,
+}
+
+/// A ride's length in bars, by [`Ride::bars`].
+pub const RIDE_BARS: [u32; 5] = [1, 2, 4, 8, 16];
+/// A wobble's period in 32nd notes, by [`Ride::period`].
+pub const RIDE_PERIODS: [u32; 4] = [8, 16, 32, 64];
+
+/// The shape of a ride.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RideShape {
+    Rise,
+    Fall,
+    RiseFall,
+    FallRise,
+    /// Up and down again and again, every period.
+    Wobble,
+}
+
+impl RideShape {
+    pub const ALL: [Self; 5] = [
+        Self::Rise,
+        Self::Fall,
+        Self::RiseFall,
+        Self::FallRise,
+        Self::Wobble,
+    ];
+}
+
+/// Where in a song a ride happens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RidePlace {
+    /// Into a change: more devices play, or patterns change, just after it ends.
+    Buildup,
+    /// While fewer devices play than usual.
+    Breakdown,
+    Intro,
+    Outro,
+    Anywhere,
+}
+
+impl RidePlace {
+    pub const ALL: [Self; 5] = [
+        Self::Buildup,
+        Self::Breakdown,
+        Self::Intro,
+        Self::Outro,
+        Self::Anywhere,
+    ];
+}
+
+impl Ride {
+    /// A length in bars drawn by the style's shares.
+    pub fn draw_bars(&self, rng: &mut Rng) -> u32 {
+        pick(&zip(&RIDE_BARS, &self.bars), rng).unwrap_or(4)
+    }
+
+    pub fn draw_shape(&self, rng: &mut Rng) -> RideShape {
+        pick(&zip(&RideShape::ALL, &self.shape), rng).unwrap_or(RideShape::Rise)
+    }
+
+    /// A wobble's period in 32nds (a bar when the style has no wobbles of it).
+    pub fn draw_period(&self, rng: &mut Rng) -> u32 {
+        pick(&zip(&RIDE_PERIODS, &self.period), rng).unwrap_or(32)
+    }
+
+    pub fn draw_place(&self, rng: &mut Rng) -> RidePlace {
+        pick(&zip(&RidePlace::ALL, &self.place), rng).unwrap_or(RidePlace::Anywhere)
+    }
+
+    /// A depth in knob steps (6..=127), between the style's 10th and 90th percentiles.
+    pub fn draw_depth(&self, rng: &mut Rng) -> u8 {
+        let d = draw(&self.depth, rng, 0.1, 0.9);
+        (d * 127.0).round().clamp(6.0, 127.0) as u8
+    }
+}
+
+/// `keys` paired with `weights` (missing weights are 0).
+fn zip<T: Copy>(keys: &[T], weights: &[f64]) -> Vec<(T, f64)> {
+    keys.iter()
+        .enumerate()
+        .map(|(i, k)| (*k, weights.get(i).copied().unwrap_or(0.0)))
+        .collect()
 }
 
 /// The mixer and the effects in pattern mode.
