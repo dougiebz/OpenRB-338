@@ -36,6 +36,8 @@ fn help_shows_only_the_song_and_exits_0() {
             "--about",
             "--info",
             "--audio",
+            "--midi",
+            "--midi-map",
             "--play",
         ] {
             assert!(!out.contains(hidden), "{hidden} in {out}");

@@ -597,6 +597,9 @@ pub struct Main {
     samples: Option<Arc<SampleSet>>,
     /// The last error of a build from the state (the song or the mod could not be loaded).
     pub last_error: Option<String>,
+    /// The patterns sent by [`OrbParams::edit_unsaved`] (the 303 editor's randomizer overlay,
+    /// task-379) that the engine may still play instead of the document's: row and pattern.
+    unsaved: Vec<(usize, u8)>,
 }
 
 impl Main {
@@ -827,6 +830,7 @@ impl OrbParams {
                 player: None,
                 samples: None,
                 last_error: None,
+                unsaved: Vec::new(),
             }),
             shared: Arc::new(Shared::default()),
             revision: AtomicU64::new(0),
@@ -1154,6 +1158,58 @@ impl OrbParams {
     /// untouched.
     pub fn panic(&self) {
         self.shared.request_panic();
+    }
+
+    /// A whole pattern (`Command::Pattern`) the engine plays and the document does not keep:
+    /// the 303 pattern editor's randomizer overlay and its restoring (task-379). The state, the
+    /// clip export and a rebuilt engine keep the document's pattern. An error for another
+    /// command, or a full queue (the editor sends it again).
+    pub fn edit_unsaved(&self, c: Command) -> Result<(), String> {
+        let Command::Pattern {
+            device, pattern, ..
+        } = &c
+        else {
+            return Err("not a whole pattern".into());
+        };
+        let Some(r) = ROWS.iter().position(|d| d == device) else {
+            return Err("not a pattern device".into());
+        };
+        let at = (r, *pattern);
+        let mut m = self.main();
+        m.send(c)?;
+        if !m.unsaved.contains(&at) {
+            m.unsaved.push(at);
+        }
+        Ok(())
+    }
+
+    /// Sends the document's pattern again for every pattern [`OrbParams::edit_unsaved`] sent
+    /// (task-379): the editor closing (or failing) with the randomizer's overlay playing leaves
+    /// the engine on the song's patterns. Those the full queue refuses stay listed for the next
+    /// call (the editor's next opening or closing).
+    pub fn restore_unsaved(&self) {
+        let mut m = self.main();
+        let list = std::mem::take(&mut m.unsaved);
+        for (r, p) in list {
+            let len = pattern_len(r);
+            let bytes = m
+                .doc
+                .patterns
+                .get(r)
+                .and_then(|a| a.get(len * p as usize..len * (p as usize + 1)))
+                .map(|b| b.to_vec());
+            let Some(bytes) = bytes else {
+                continue;
+            };
+            let c = Command::Pattern {
+                device: ROWS[r],
+                pattern: p,
+                bytes: bytes.into(),
+            };
+            if m.send(c).is_err() {
+                m.unsaved.push((r, p));
+            }
+        }
     }
 
     /// The Vintage sound model (song msg 35 id 21).

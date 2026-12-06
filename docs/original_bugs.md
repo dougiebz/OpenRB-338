@@ -585,6 +585,45 @@ See OB-8 for the unclean buffer.
   (`crates/orb-ui/src/behavior.rs` `switch_position`) and keeps the song's value for a save.
 - **Home.** `docs/ui_spec.md` section 2 ("Two-position switch").
 
+### OB-30: Edit > Cut, Copy, Paste and Paste Replace in song mode do nothing to the song [C: the code; G: not observed]
+
+- **What.** In song mode the Edit menu's first four items are Cut Loop, Copy Loop, Paste at Song
+  Position and Paste Replace at Song Position. The exe sends song msgs 24, 25, 26 and 27 for
+  them, but ReBirth.dll 2.01 handles none of the four: it echoes the message back.
+- **Where.** Exe: `sub_42C204` (0x42C3C6 switch), `sub_42B714` (Copy Loop: msg 24 at 0x42B797),
+  msg 25 at 0x42C3ED, 26 at 0x42C469, 27 at 0x42C500. DLL: the song handler `0x10011ED0`'s table
+  entries 0x10151DCC..0x10151DD8 (msgs 24..27) all point to 0x10012371, which copies the
+  message into a reply `[78, slot, message]` and sends it (`sub_1001D690`, 0x100123BD). Read in
+  IDA's disassembly (headless copies of the exe and DLL databases), not with llvm-objdump.
+- **Trigger.** Any of the four items in song mode.
+- **Effect.** No loop is copied, cut or pasted. What remains: Copy Loop, Cut Loop and Paste at
+  Song Position turn record off; Cut Loop and both Pastes mark the song modified; the in-app
+  clipboard's pattern is replaced by the `SONG` marker, which only enables the two Pastes. [G]:
+  not checked on the test machine.
+- **Corpus.** None (UI only).
+- **orb.** Not reproduced: orb's Edit menu keeps its pattern commands in song mode; the user
+  decides in task-382.
+- **Home.** `docs/ui_spec.md` section 28.3; `docs/initial_investigation.md` section 5.2.
+
+### OB-31: Edit > Transpose... keeps only the low byte of the amount, and Cancel still writes [C]
+
+- **What.** The Transpose dialog stores `atoi` of its field in a byte and checks the signed byte
+  against -12..12; the caller transposes whatever the answer.
+- **Where.** `sub_44866D` (OK: `call _atoi`, `mov [ecx], al` at 0x4486B1, `movsx` and the
+  compares at 0x4486BC..0x4486D3; Cancel stores 0 at 0x448709); `sub_448718` returns
+  `arg != NULL` (0x448794), true for the caller's local; `sub_42C204` 0x42C909..0x42C94F then
+  runs `sub_43D224` and `sub_43F617` and `sub_42590B`. Read in IDA's disassembly (a headless
+  copy of the exe database), not with llvm-objdump.
+- **Trigger.** Edit > Transpose... on a 303 in pattern mode with any amount whose low byte is
+  244..255 or 0..12 (taken as -12..-1 or 0..12): 244..268, 500..524 and 756..780 among the
+  3-digit ones ("256" is 0, "268" is 12, "500" is -12), or Cancel.
+- **Effect.** A 3-digit amount far outside the range is taken as a small one; Cancel sends the
+  unchanged pattern and marks the song modified.
+- **Corpus.** None (UI only).
+- **orb.** orb has no Transpose... item; if task-382 adds one, the recommendation is to check the
+  whole number and leave the song untouched on Cancel.
+- **Home.** `docs/ui_spec.md` section 28.3.
+
 ## 5. Mods (Rebirth.exe)
 
 ### OB-14: the open mod's table of 200 EMBF entries has no bound check [C: no check; G: the effect]
@@ -659,7 +698,8 @@ See OB-8 for the unclean buffer.
   focused.
 - **Effect.** UI only: the step cursor moves back instead of forward.
 - **Corpus.** None.
-- **orb.** Not mapped yet (orb's MIDI layer ignores the Program Synth notes).
+- **orb.** The same: notes 30 and 31 both press Back (task-189; `crates/orb-player/src/midi.rs`
+  `SynthButton::of_note`, `docs/standard_midi_mapping.md` section 7.1).
 - **Home.** `docs/standard_midi_mapping.md` sections 7 and 9.
 
 ## 7. Song saving (Rebirth.exe)

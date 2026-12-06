@@ -244,8 +244,9 @@ pub fn host_position(s: &Snapshot) -> Option<i32> {
 pub const SYNC_LED: (f32, f32, f32, f32) = (55.0, 2.0, 11.0, 11.0);
 pub const MIDI_LED: (f32, f32, f32, f32) = (90.0, 2.0, 11.0, 11.0);
 
-/// How long the MIDI LED stays lit after a message, in seconds.
-pub const MIDI_FLASH: f64 = 0.1;
+/// How long the MIDI LED stays lit after a message, in seconds: the original's 300 ms
+/// (docs/midi.md section 6.1), the standalone app's `orb_player::midi_in::LED_TIME`.
+pub const MIDI_FLASH: f64 = orb_player::midi_in::LED_TIME.as_secs_f64();
 
 /// The side of the resize corner (the grip on the panel's bottom right), in points.
 pub const CORNER: f32 = 14.0;

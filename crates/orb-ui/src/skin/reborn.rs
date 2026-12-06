@@ -1,4 +1,4 @@
-//! This fork's ReBorn look (not upstream's; `docs/ui_spec.md` section 27): the photo panel
+//! This fork's ReBorn look (not upstream's; `docs/ui_spec.md` section 29): the photo panel
 //! ([`super::svg::photo`]) unchanged but wider. The panel is cut at [`SPLIT`], between the
 //! instrument rows (the pattern strips, the 303s, the 808 and the 909) and the column of the
 //! mixer strips and the effects; a column [`GAP`] units wide is inserted there, and in it, beside

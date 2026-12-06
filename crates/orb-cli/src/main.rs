@@ -330,7 +330,7 @@ enum Cmd {
         )]
         output_v1: Option<PathBuf>,
     },
-    /// Work with .rbm mods: recrypt, unpack, pack and pack-standard.
+    /// Work with .rbm mods: recrypt, unpack, pack, pack-standard, pack-standard-1x and pack-1x.
     #[command(name = "mod", subcommand)]
     Mod(ModCmd),
     /// Print this message or the help of the given subcommand(s)
@@ -441,6 +441,38 @@ enum ModCmd {
         /// read from the CABs inside "Install ReBirth RB-338.exe" and checked by SHA-256.
         #[arg(long, value_name = "CD.iso")]
         iso: Option<PathBuf>,
+        /// The mod to write.
+        #[arg(short, long, value_name = "FILE")]
+        output: PathBuf,
+    },
+    /// Build "(1.x) Standard ReBirth": ReBirth 1.5's own panel (the bitmaps of its ReBirth.exe)
+    /// as a recrypted pre-2.0 mod: 50 panel JPEGs at the exe's sizes and the about screen as
+    /// the splash, no samples (1.5's equal 2.01's). The classic skin draws a mod named
+    /// "(1.x) ..." with ReBirth 1.x's panel. The result is the same byte for byte for the same
+    /// exe.
+    #[command(name = "pack-standard-1x")]
+    PackStandard1x {
+        /// ReBirth 1.5's ReBirth.exe.
+        #[arg(long, value_name = "PATH")]
+        rebirth_exe: PathBuf,
+        /// The mod to write.
+        #[arg(short, long, value_name = "FILE")]
+        output: PathBuf,
+    },
+    /// Convert a ReBirth 1.x mod (its patched ReBirth 1.x .exe, read as data, never run) into a
+    /// recrypted .rbm: the 50 panel bitmaps as JPEGs at the exe's own sizes (no scaling), the
+    /// about screen as the splash, the 808's samples and the startup sound byte for byte. The
+    /// mod's name, description, version, URLs and other files (Demo.rbs) come from --like, an
+    /// earlier conversion of the same mod. tools/rb1x_mods.py runs it over an archive of
+    /// 1.x mods.
+    #[command(name = "pack-1x")]
+    Pack1x {
+        /// The 1.x mod's .exe.
+        #[arg(long, value_name = "PATH")]
+        exe: PathBuf,
+        /// The recrypted mod whose INFO, HEAD and other files the result keeps.
+        #[arg(long, value_name = "MOD.rbm")]
+        like: PathBuf,
         /// The mod to write.
         #[arg(short, long, value_name = "FILE")]
         output: PathBuf,
@@ -635,6 +667,11 @@ fn main() -> ExitCode {
             Some(iso) => pack_standard_iso(&iso, &output),
             None => pack_standard(rebirth_dll.as_deref(), rebirth_exe.as_deref(), &output),
         },
+        Cmd::Mod(ModCmd::PackStandard1x {
+            rebirth_exe,
+            output,
+        }) => pack_standard_1x(&rebirth_exe, &output),
+        Cmd::Mod(ModCmd::Pack1x { exe, like, output }) => pack_1x(&exe, &like, &output),
         Cmd::Mod(ModCmd::Unpack {
             input,
             output,
@@ -802,6 +839,63 @@ fn write_standard(
         built.jpegs,
         exe_name,
         built.bytes.len()
+    );
+    Ok(())
+}
+
+/// `orb mod pack-standard-1x`: ReBirth 1.5's panel as the 1.x mod "(1.x) Standard ReBirth"
+/// (task-368).
+fn pack_standard_1x(exe: &Path, output: &Path) -> Result<(), Fail> {
+    let bytes =
+        std::fs::read(exe).map_err(|e| fail(1, format!("{}: cannot read: {e}", exe.display())))?;
+    let built = orb_cli::mod1x::build_standard(&bytes)
+        .map_err(|e| fail(1, format!("{e} (from {})", exe.display())))?;
+    std::fs::write(output, &built.bytes)
+        .map_err(|e| fail(1, format!("{}: cannot write: {e}", output.display())))?;
+    eprintln!(
+        "orb: {}: the mod \"{}\": {} JPEGs (the panel bitmaps and the splash) from {}, {} bytes",
+        output.display(),
+        orb_cli::mod1x::NAME,
+        built.jpegs,
+        exe.display(),
+        built.bytes.len()
+    );
+    Ok(())
+}
+
+/// `orb mod pack-1x`: a ReBirth 1.x mod's exe as a recrypted 1.x mod, with the INFO and the
+/// other files of an earlier conversion (task-368).
+fn pack_1x(exe: &Path, like: &Path, output: &Path) -> Result<(), Fail> {
+    let bytes =
+        std::fs::read(exe).map_err(|e| fail(1, format!("{}: cannot read: {e}", exe.display())))?;
+    let rbm = orb_cli::render::read_mod(like)?;
+    let table = rbm::KeyTable::embedded(&rbm)
+        .filter(|t| rbm.all_covered(t))
+        .ok_or_else(|| fail(1, format!("{}: the mod is not recrypted", like.display())))?;
+    let u =
+        rbm::pack::unpack(&rbm, &table).map_err(|e| fail(1, format!("{}: {e}", like.display())))?;
+    let built = orb_cli::mod1x::build(&bytes, &u)
+        .map_err(|e| fail(1, format!("{}: {e}", exe.display())))?;
+    std::fs::write(output, &built.bytes)
+        .map_err(|e| fail(1, format!("{}: cannot write: {e}", output.display())))?;
+    let odd: Vec<String> = built
+        .sizes
+        .iter()
+        .map(|(id, s)| format!("{id} {}x{}", s[0], s[1]))
+        .collect();
+    eprintln!(
+        "orb: {}: the mod \"{}\": {} JPEGs and {} samples from {}, {} bytes{}",
+        output.display(),
+        u.manifest.info.name,
+        built.jpegs,
+        built.samples,
+        exe.display(),
+        built.bytes.len(),
+        if odd.is_empty() {
+            String::new()
+        } else {
+            format!("; sizes other than ReBirth 1.5's: {}", odd.join(", "))
+        }
     );
     Ok(())
 }

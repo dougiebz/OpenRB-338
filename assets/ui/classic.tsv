@@ -31,7 +31,7 @@ pattern3.row	pattern3	row	-	16	280	510	115	row=2
 pattern4.row	pattern4	row	-	16	395	510	115	row=3
 transport.shuffle	transport	knob	12552	27	13	18	19	n=32 span=64
 transport.sync_led	transport	bg	12041	55	2	11	11	n=3
-transport.midi_led	transport	bg	12041	90	2	11	11	n=3
+transport.midi_led	transport	led	12041	90	2	11	11	n=3
 transport.tempo	transport	display	12015	60	27	27	16	n=11 digits=3
 transport.tempo_up	transport	repeat	12019	89	26	11	9	n=2
 transport.tempo_down	transport	repeat	12020	89	35	11	9	n=2

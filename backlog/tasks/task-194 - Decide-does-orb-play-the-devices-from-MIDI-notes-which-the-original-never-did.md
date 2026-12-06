@@ -3,11 +3,11 @@ id: TASK-194
 title: >-
   Decide: does orb play the devices from MIDI notes, which the original never
   did
-status: To Do
+status: Done
 assignee:
   - '@pingw33n'
 created_date: '2026-11-15T13:03:00Z'
-updated_date: '2026-11-15T13:03:00Z'
+updated_date: '2026-12-04T10:48:00Z'
 labels:
   - decision
   - player
@@ -49,5 +49,11 @@ The implementation follows in the dependent task; task-183's acceptance criteria
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The decision (which devices play from notes, on which channels, the accent, slide and running-pattern rules, recording) is recorded in the final summary with its date
+- [x] #1 The decision (which devices play from notes, on which channels, the accent, slide and running-pattern rules, recording) is recorded in the final summary with its date
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The user decided on 2026-12-04: A for now (no live play in the standalone app; notes keep their ReBirth Standard Mapping meaning). The MIDI UI is to be built incrementally; live play (option B, a MIDI mode setting like the plugin's Note mode) may be reconsidered later.
+<!-- SECTION:FINAL_SUMMARY:END -->

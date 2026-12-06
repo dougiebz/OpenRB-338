@@ -29,6 +29,8 @@ struct Harness {
     time: f64,
     /// The 303 whose editor the helpers use (0 or 1).
     k: usize,
+    /// The window's width in points (the panel's native width unless a test widens it).
+    width: f32,
 }
 
 impl Harness {
@@ -47,6 +49,7 @@ impl Harness {
             audio,
             time: 0.0,
             k: 0,
+            width: PANEL_W,
         };
         h.calls(1);
         h
@@ -58,7 +61,7 @@ impl Harness {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
-                Vec2::new(PANEL_W, PANEL_H + MENU_H),
+                Vec2::new(self.width, PANEL_H + MENU_H),
             )),
             time: Some(self.time),
             events,
@@ -1035,4 +1038,419 @@ fn of_two_303_windows_the_last_clicked_is_the_target() {
     h.press("Clear");
     assert_eq!(h.app.status.as_deref(), Some("303-1: A2 cleared"));
     assert!(link::is_empty_pattern(0, &h.pattern(0, 1)));
+}
+
+// ---- the randomizer (task-379) ----------------------------------------------------------------
+
+use orb_ui::randomizer::{self, Mode};
+
+impl Harness {
+    /// Opens the editor and its randomizer panel on a pattern with notes and flags, with the roll
+    /// of `seed`; the frames and engine calls after it let the overlay reach the engine. The
+    /// base pattern.
+    fn open_randomizer(&mut self, seed: u64) -> Vec<u8> {
+        let p = self.app.panel.rows[self.k].pattern;
+        let base = varied();
+        self.put(self.k, p, &base);
+        self.open_editor();
+        self.app.set_randomizer_seed(self.k, seed);
+        self.dice();
+        self.settle_engine();
+        assert!(self.app.randomizer_open(self.k));
+        base
+    }
+
+    /// Engine calls and frames: what the frames sent is in the engine.
+    fn settle_engine(&mut self) {
+        self.calls(1);
+        self.calls(1);
+    }
+
+    fn engine(&mut self, p: u8) -> Vec<u8> {
+        engine_303(&mut self.audio, self.k, p)
+    }
+
+    /// The dice button, and the frames in which the window takes its new width (a window that
+    /// grows past the screen's right edge is moved left by egui).
+    fn dice(&mut self) {
+        self.press("dice");
+        for _ in 0..3 {
+            self.frame(vec![]);
+        }
+    }
+
+    fn act(&mut self, a: Act) {
+        self.app.editor_act(self.k, a);
+        self.frame(vec![]);
+    }
+
+    fn rand_settings(&self) -> randomizer::Settings {
+        self.app.settings.randomizer[self.k]
+    }
+}
+
+/// Every step a note (step mod 13), length 16, some accents and slides.
+fn varied() -> Vec<u8> {
+    let mut b = vec![0u8; 98];
+    b[1] = 16;
+    for s in 0..16 {
+        let at = 2 + 6 * s;
+        b[at] = (s % 13) as u8;
+        b[at + 1] = u8::from(s % 4 == 1);
+        b[at + 2] = u8::from(s % 3 == 0);
+    }
+    b
+}
+
+/// Pattern `p` of the first 303 of a song, as its 98 bytes.
+fn saved_pattern(song: &rbs::Song, p: usize) -> Vec<u8> {
+    let pat = &song.tb303[0].patterns[p];
+    let mut b = vec![pat.shuffle, pat.length];
+    for s in &pat.steps {
+        b.extend([s.note, s.slide, s.accent, s.up, s.down, s.rest]);
+    }
+    b
+}
+
+#[test]
+fn the_dice_opens_the_randomizer_panel_at_the_right_and_closes_it() {
+    let mut h = Harness::new();
+    // a window wider than the panel's native width, where the wider editor fits in place
+    h.width = 1000.0;
+    h.open_editor();
+    let narrow = h.app.pattern_editor_window(0).unwrap();
+    let shuffle = h.app.pattern_editor_hit(0, "Shuffle").unwrap();
+    let dice = h.app.pattern_editor_hit(0, "dice").unwrap();
+    assert!(dice.left() >= shuffle.right(), "the dice is after Shuffle");
+    assert!((dice.center().y - shuffle.center().y).abs() < 2.0);
+    assert!(
+        h.app.pattern_editor_hit(0, "apply").is_none(),
+        "no panel yet"
+    );
+    h.dice();
+    assert!(h.app.randomizer_open(0));
+    let wide = h.app.pattern_editor_window(0).unwrap();
+    assert!(wide.width() > narrow.width() + 100.0, "{narrow:?} {wide:?}");
+    assert_eq!(wide.left(), narrow.left(), "it expands to the right");
+    let grid = h.app.pattern_editor_note_cell(0, 15, 0).unwrap();
+    let names = [
+        "randomizer_header",
+        "scale",
+        "random",
+        "alter",
+        "amount_note",
+        "amount_accent",
+        "amount_slide",
+        "reroll",
+        "apply",
+    ];
+    let mut y = 0.0;
+    for name in names {
+        let r = h
+            .app
+            .pattern_editor_hit(0, name)
+            .unwrap_or_else(|| panic!("{name}"));
+        assert!(r.left() > grid.right(), "{name} right of the grid");
+        assert!(wide.contains_rect(r), "{name} in the window");
+        assert!(r.top() >= y - 1.0, "{name} in order, top to bottom");
+        y = r.top();
+    }
+    // the piano keys and the flag labels are the row toggles now
+    assert!(h.app.pattern_editor_key(0, 0).is_some());
+    assert!(h.app.pattern_editor_label(0, Flag::Slide).is_some());
+    // a second click collapses it
+    h.dice();
+    assert!(!h.app.randomizer_open(0));
+    assert!(h.app.pattern_editor_hit(0, "apply").is_none());
+    assert!(h.app.pattern_editor_key(0, 0).is_none());
+    let w = h.app.pattern_editor_window(0).unwrap();
+    assert_eq!(w.width(), narrow.width(), "collapsed");
+}
+
+#[test]
+fn rows_highlight_by_click_and_drag_and_the_scale_shows_a_matching_highlight() {
+    let mut h = Harness::new();
+    h.open_editor();
+    h.dice();
+    let minor = randomizer::scale_notes(3);
+    assert_eq!(h.rand_settings().notes, minor, "the default Minor");
+    // C# is not in it: a click highlights it, and the dropdown has no scale
+    let p = h.app.pattern_editor_key(0, 1).unwrap().center();
+    h.click(p);
+    assert!(h.rand_settings().note(1));
+    assert_eq!(randomizer::scale_of(h.rand_settings().notes), None);
+    h.click(p);
+    assert_eq!(randomizer::scale_of(h.rand_settings().notes), Some(3));
+    // a drag from a highlighted row unhighlights every row it crosses: high C down to A
+    let from = h.app.pattern_editor_key(0, 12).unwrap().center();
+    let to = h.app.pattern_editor_key(0, 9).unwrap().center();
+    h.drag(&[from, from.lerp(to, 0.5), to]);
+    let s = h.rand_settings();
+    for pitch in 9..=12 {
+        assert!(!s.note(pitch), "{pitch}");
+    }
+    assert!(s.note(8) && s.note(7), "the others stay");
+    // from an unhighlighted row it highlights: A up to B
+    let from = h.app.pattern_editor_key(0, 9).unwrap().center();
+    let to = h.app.pattern_editor_key(0, 11).unwrap().center();
+    h.drag(&[from, to]);
+    let s = h.rand_settings();
+    assert!(s.note(9) && s.note(10) && s.note(11) && !s.note(12));
+    // the flag rows: a click toggles Up on; a drag from Accent (lit by default) over Slide
+    // clears both
+    let up = h.app.pattern_editor_label(0, Flag::Up).unwrap().center();
+    h.click(up);
+    assert!(h.rand_settings().flag(Flag::Up));
+    let accent = h
+        .app
+        .pattern_editor_label(0, Flag::Accent)
+        .unwrap()
+        .center();
+    let slide = h.app.pattern_editor_label(0, Flag::Slide).unwrap().center();
+    h.drag(&[accent, slide]);
+    let s = h.rand_settings();
+    assert!(!s.flag(Flag::Accent) && !s.flag(Flag::Slide));
+    assert!(s.flag(Flag::Up) && !s.flag(Flag::Down));
+    // the Scale dropdown sets the rows: its list opens, and "Bass" is chosen
+    h.press("scale");
+    h.frame(vec![]);
+    let names = randomizer::scale_names();
+    for n in &names {
+        assert!(h.app.pattern_editor_hit(0, n).is_some(), "{n} is listed");
+    }
+    let bass = names.iter().position(|n| *n == "Bass").unwrap();
+    h.press("Bass");
+    h.frame(vec![]);
+    let s = h.rand_settings();
+    assert_eq!(randomizer::scale_of(s.notes), Some(bass));
+    let rows: Vec<u8> = (0..13).filter(|&p| s.note(p)).collect();
+    assert_eq!(rows, [0, 7, 10, 12]);
+}
+
+#[test]
+fn the_overlay_plays_only_with_the_editor_and_its_panel_open() {
+    let mut h = Harness::new();
+    let p = h.app.panel.rows[0].pattern;
+    let base = h.open_randomizer(5);
+    // the wider window still fits the panel at its native size
+    let w = h.app.pattern_editor_window(0).unwrap();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(PANEL_W, PANEL_H + MENU_H));
+    assert!(screen.contains_rect(w), "{w:?}");
+    let over = h.app.randomizer_overlay(0).expect("an overlay");
+    assert_ne!(over, base, "the default settings change the pattern");
+    assert_eq!(h.engine(p), over, "the engine plays the overlay");
+    assert_eq!(h.bytes(), base, "the song keeps the base");
+    assert!(!h.app.doc.modified, "a preview does not modify the song");
+    assert_eq!(h.app.undo_name(), None);
+    // closing the panel reverts and keeps its settings
+    let settings = h.rand_settings();
+    h.dice();
+    h.settle_engine();
+    assert_eq!(h.engine(p), base);
+    assert_eq!(h.rand_settings(), settings);
+    assert!(h.app.randomizer_overlay(0).is_none());
+    // open again: the same overlay (the roll stays)
+    h.dice();
+    h.settle_engine();
+    assert_eq!(h.engine(p), over);
+    // closing the window removes the overlay and closes the panel
+    let w = h.app.pattern_editor_window(0).unwrap();
+    h.click(Pos2::new(w.right() - 14.0, w.top() + 12.0));
+    h.settle_engine();
+    assert!(!h.app.pattern_editor(0).open);
+    assert!(!h.app.randomizer_open(0));
+    assert_eq!(h.engine(p), base);
+    // reopened, it shows what plays: the base, no panel
+    h.open_editor();
+    h.settle_engine();
+    assert!(!h.app.randomizer_open(0));
+    assert_eq!(h.engine(p), base);
+    assert!(!h.app.doc.modified);
+}
+
+#[test]
+fn sliders_never_reshuffle_reroll_does_and_alter_moves_the_values() {
+    let mut h = Harness::new();
+    let p = h.app.panel.rows[0].pattern;
+    let base = h.open_randomizer(9);
+    // Accent at 100%: every step accented; back to 25%: the roll's own accents again
+    let at25 = h.app.randomizer_overlay(0).unwrap();
+    let mut s = h.rand_settings();
+    s.amounts[1] = 100;
+    h.act(Act::Randomizer(s));
+    h.settle_engine();
+    let at100 = h.engine(p);
+    assert!((0..16).all(|st| flag(&at100, st, Flag::Accent)));
+    s.amounts[1] = 25;
+    h.act(Act::Randomizer(s));
+    h.settle_engine();
+    assert_eq!(h.engine(p), at25, "the same numbers, the same pattern");
+    // Reroll: a new roll with the same settings
+    h.press("reroll");
+    h.settle_engine();
+    assert_ne!(h.engine(p), at25);
+    assert_eq!(h.rand_settings(), s);
+    // Alter at 100% Note: the same notes in other places
+    h.press("alter");
+    h.frame(vec![]);
+    assert_eq!(h.rand_settings().mode, Mode::Alter);
+    h.settle_engine();
+    let altered = h.engine(p);
+    let mut a: Vec<_> = (0..16).map(|st| note(&base, st)).collect();
+    let mut b: Vec<_> = (0..16).map(|st| note(&altered, st)).collect();
+    assert_ne!(a, b);
+    a.sort();
+    b.sort();
+    assert_eq!(a, b);
+}
+
+#[test]
+fn the_overlay_follows_a_pattern_switch_and_manual_edits_of_the_base() {
+    let mut h = Harness::new();
+    let base = h.open_randomizer(13);
+    let p = h.app.pattern_editor(0).pattern;
+    let q = p + 1;
+    h.put(0, q, &varied());
+    let over = h.app.randomizer_overlay(0).unwrap();
+    h.settle_engine();
+    assert_eq!(h.engine(p), over);
+    // the number's right arrow: the old pattern back, the overlay on the new one
+    h.press("number_next");
+    h.settle_engine();
+    assert_eq!(h.app.pattern_editor(0).pattern, q);
+    assert_eq!(h.engine(p), base, "the old pattern restored");
+    assert_eq!(h.engine(q), h.app.randomizer_overlay(0).unwrap());
+    assert_ne!(h.engine(q), varied());
+    // a manual edit edits the base; the overlay is made again on top of it
+    let before = h.bytes();
+    let c = h.flag_cell(Flag::Down, 2);
+    h.click(c);
+    h.settle_engine();
+    let edited = h.bytes();
+    assert_ne!(edited, before, "the base changed");
+    assert!(flag(&edited, 2, Flag::Down));
+    let over = h.app.randomizer_overlay(0).unwrap();
+    assert!(
+        flag(&over, 2, Flag::Down) || note(&over, 2).is_none(),
+        "Down is not a highlighted row: it stays on a note"
+    );
+    assert_eq!(h.engine(q), over);
+    // Undo of the edit: the overlay of the old base again
+    h.undo();
+    h.settle_engine();
+    assert_eq!(h.bytes(), before);
+    assert_eq!(h.engine(q), h.app.randomizer_overlay(0).unwrap());
+}
+
+#[test]
+fn apply_is_one_undo_and_saving_uses_the_base() {
+    let mut h = Harness::new();
+    let base = h.open_randomizer(21);
+    let p = h.app.pattern_editor(0).pattern;
+    let over = h.app.randomizer_overlay(0).unwrap();
+    // the song written while the overlay plays holds the base (Save and Export both write
+    // `song_bytes`)
+    let song = rbs::Song::parse(&h.app.song_bytes().unwrap()).unwrap();
+    assert_eq!(saved_pattern(&song, p as usize), base);
+    assert!(!h.app.doc.modified);
+    // Apply: the pattern becomes the overlay, one Undo, the song modified; it keeps playing
+    h.press("apply");
+    h.settle_engine();
+    assert_eq!(h.bytes(), over);
+    assert!(h.app.doc.modified);
+    assert_eq!(h.app.undo_name(), Some("Randomize Pattern"));
+    assert_eq!(h.engine(p), over);
+    assert!(
+        h.app.randomizer_overlay(0).is_none(),
+        "the overlay rests after Apply"
+    );
+    let song = rbs::Song::parse(&h.app.song_bytes().unwrap()).unwrap();
+    assert_eq!(saved_pattern(&song, p as usize), over);
+    // one Undo takes the whole Apply back
+    h.undo();
+    h.settle_engine();
+    assert_eq!(h.bytes(), base);
+    assert_eq!(h.engine(p), base);
+    assert_eq!(h.app.undo_name(), None);
+    // a change of the settings brings the overlay back
+    let mut s = h.rand_settings();
+    s.amounts[2] = 60;
+    h.act(Act::Randomizer(s));
+    h.settle_engine();
+    assert_eq!(h.engine(p), h.app.randomizer_overlay(0).unwrap());
+    // (the review, task-379) an Apply rests through closing and reopening the panel: with
+    // Alter, a reopening would otherwise alter the applied pattern again
+    h.press("alter");
+    h.press("apply");
+    h.settle_engine();
+    let applied = h.bytes();
+    h.dice();
+    h.dice();
+    h.settle_engine();
+    assert!(h.app.randomizer_overlay(0).is_none(), "still resting");
+    assert_eq!(h.engine(p), applied);
+    // a switch of the window's pattern ends the rest: away and back, the overlay plays again
+    h.press("number_next");
+    h.settle_engine();
+    assert_eq!(h.engine(p), applied, "the applied pattern left as it is");
+    h.press("number_prev");
+    h.settle_engine();
+    assert_eq!(h.app.pattern_editor(0).pattern, p);
+    let again = h
+        .app
+        .randomizer_overlay(0)
+        .expect("the overlay plays again");
+    assert_eq!(h.engine(p), again);
+    assert_eq!(h.bytes(), applied, "the song keeps the applied pattern");
+    // Alter's Apply is named after it
+    h.press("alter");
+    h.press("apply");
+    assert_eq!(h.app.undo_name(), Some("Alter Pattern"));
+}
+
+#[test]
+fn a_new_song_closes_the_panel_and_leaks_no_overlay() {
+    let mut h = Harness::new();
+    let base = h.open_randomizer(3);
+    let p = h.app.pattern_editor(0).pattern;
+    assert_ne!(h.engine(p), base);
+    h.app.new_now();
+    h.settle_engine();
+    h.settle_engine();
+    assert!(!h.app.randomizer_open(0), "a new song closes the panel");
+    assert!(h.app.pattern_editor(0).open, "the window stays");
+    let p = h.app.pattern_editor(0).pattern;
+    assert_eq!(
+        h.engine(p),
+        h.bytes(),
+        "the new song's pattern plays as it is"
+    );
+    assert!(!h.app.doc.modified);
+}
+
+#[test]
+fn the_panels_settings_are_kept_per_window_in_the_settings_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("OpenRB-338.toml");
+    let mut h = Harness::new();
+    h.app.settings = Settings::load_from(&file);
+    h.k = 1;
+    h.open_editor();
+    h.dice();
+    h.press("alter");
+    h.frame(vec![]);
+    let p = h.app.pattern_editor_key(1, 1).unwrap().center();
+    h.click(p);
+    let want = h.rand_settings();
+    assert_eq!(want.mode, Mode::Alter);
+    assert!(want.note(1));
+    let saved = Settings::load_from(&file);
+    assert_eq!(saved.randomizer[1], want);
+    assert_eq!(saved.randomizer[0], randomizer::Settings::default());
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("[randomizer_303_2]"), "{text}");
+    assert!(
+        !text.contains("[randomizer_303_1]"),
+        "the defaults are not written"
+    );
 }

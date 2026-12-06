@@ -15,6 +15,7 @@ struct Harness {
     app: App,
     time: f64,
     pos: Pos2,
+    cursor: egui::CursorIcon,
 }
 
 impl Harness {
@@ -26,6 +27,7 @@ impl Harness {
             app: App::new(Panel::new(), None),
             time: 0.0,
             pos: Pos2::ZERO,
+            cursor: egui::CursorIcon::Default,
         };
         h.frame(vec![]);
         h
@@ -47,6 +49,7 @@ impl Harness {
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
         out.textures_delta.clear();
+        self.cursor = out.platform_output.cursor_icon;
     }
 
     /// The center of a control, panel pixels = points.
@@ -222,6 +225,20 @@ fn fader_jumps_to_the_pointer_and_drags() {
     let p = h.app.panel.fader("master.fader");
     assert!(p < p0 && (450..=550).contains(&p), "p0 {p0} p {p}");
     h.up();
+}
+
+#[test]
+fn fader_shows_the_knobs_vertical_resize_cursor() {
+    let mut h = Harness::new();
+    h.move_to(Pos2::new(5.0, 5.0));
+    assert_ne!(h.cursor, egui::CursorIcon::ResizeVertical);
+    h.move_to(Pos2::new(566.5, 75.0 + 20.0));
+    assert_eq!(h.cursor, egui::CursorIcon::ResizeVertical);
+    h.down(Modifiers::NONE);
+    assert_eq!(h.cursor, egui::CursorIcon::ResizeVertical);
+    h.up();
+    h.move_to(Pos2::new(5.0, 5.0));
+    assert_ne!(h.cursor, egui::CursorIcon::ResizeVertical);
 }
 
 #[test]

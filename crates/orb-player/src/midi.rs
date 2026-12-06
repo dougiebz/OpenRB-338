@@ -6,7 +6,7 @@
 //!
 //! # Use
 //!
-//! A source (a MIDI port of the standalone app, task-188; the host's events of the VST3/CLAP
+//! A source (a MIDI port of the standalone app, task-373; the host's events of the VST3/CLAP
 //! plugin) hands [`StandardMapping::feed`] its bytes with a time each, in the source's own unit
 //! (the plugin: the frame of the event; a port: its timestamp). The layer gives back
 //! [`Timed`] [`Action`]s carrying the same time, in input order; [`Action::command`] is the
@@ -27,11 +27,19 @@
 //! # What it does not do
 //!
 //! Only the Standard Mapping, on one channel ([`StandardMapping::channel`], default channel 1
-//! as the original's preferences). Quick Mapping, ports, the MIDI LED and recording by MIDI in
-//! the app are task-188's; MIDI clock is task-184's. No note sounds a device: the original has no
-//! live play (`docs/midi.md` section 4; adding it is task-194's decision). The notes
-//! below 64 in "Program Synth from Keyboard" mode (the original's step programming by MIDI) are
-//! not mapped (`docs/standard_midi_mapping.md` section 7; task-189).
+//! as the original's preferences). The standalone app's ports and MIDI LED are
+//! [`crate::midi_in`] (task-373); Quick Mapping and recording by MIDI in the app are task-188's;
+//! MIDI clock is task-184's. No note sounds a device: the original has no
+//! live play (`docs/midi.md` section 4; adding it is task-194's decision).
+//!
+//! # Program Synth from Keyboard
+//!
+//! In [`KeyMode::Synth`] the notes below 64 program the steps of the focused section
+//! (`docs/standard_midi_mapping.md` section 7; task-189): the layer keeps the focus
+//! ([`StandardMapping::set_focus`], and the focus notes 65..68) and gives panel actions,
+//! [`Action::Synth`] (a 303 button pressed or released), [`Action::DrumStep`],
+//! [`Action::Instrument`] and [`Action::Flam`], which have no player command: the step editor's
+//! state (the 303's edit step, the drum machines' selected instrument) is the panel's.
 
 use orb_engine::song::Device;
 
@@ -244,6 +252,55 @@ pub enum KeyMode {
     Patterns,
 }
 
+/// A 303 button that a Program Synth note presses (`sub_4402AB`), by the panel's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SynthButton {
+    /// Pitch key 0..=12 (C to the high C).
+    Key(u8),
+    /// Octave down.
+    Down,
+    /// Octave up.
+    Up,
+    Accent,
+    Slide,
+    NotePause,
+    /// One step back (notes 30 and 31 both, OB-25).
+    Back,
+    PitchMode,
+}
+
+impl SynthButton {
+    /// The button of a Program Synth note for a 303 (12..=32), `sub_4402AB`'s jump table.
+    pub fn of_note(note: u8) -> Option<SynthButton> {
+        Some(match note {
+            12..=24 => SynthButton::Key(note - 12),
+            25 => SynthButton::Down,
+            26 => SynthButton::Up,
+            27 => SynthButton::Accent,
+            28 => SynthButton::Slide,
+            29 => SynthButton::NotePause,
+            // 31 is Back too: the jump table gives both the same code (0x44050C, 0x440527)
+            30 | 31 => SynthButton::Back,
+            32 => SynthButton::PitchMode,
+            _ => return None,
+        })
+    }
+
+    /// The name of the button in the panel's control ids (`tb303_N.<name>`).
+    pub fn name(&self) -> String {
+        match self {
+            SynthButton::Key(k) => format!("key{k}"),
+            SynthButton::Down => "down".into(),
+            SynthButton::Up => "up".into(),
+            SynthButton::Accent => "accent".into(),
+            SynthButton::Slide => "slide".into(),
+            SynthButton::NotePause => "note_pause".into(),
+            SynthButton::Back => "back".into(),
+            SynthButton::PitchMode => "pitch_button".into(),
+        }
+    }
+}
+
 /// What a MIDI message does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -287,6 +344,21 @@ pub enum Action {
     },
     /// The keyboard mode changes; no command.
     KeyMode(KeyMode),
+    /// Program Synth: a button of 303 `synth` (0 or 1) is pressed (the note-on) or released
+    /// (the note-off), as a mouse press and release; no command (the panel's step editor acts).
+    Synth {
+        synth: u8,
+        button: SynthButton,
+        pressed: bool,
+    },
+    /// Program Synth: the 808's or the 909's step 0..=15 of the selected instrument in the shown
+    /// pattern toggles: off becomes 1, any other value 0; no command (the panel edits it).
+    DrumStep {
+        device: Device,
+        step: u8,
+    },
+    /// Program Synth: the 909's Flam button toggles (note 40); no command.
+    Flam,
 }
 
 impl Action {
@@ -320,7 +392,10 @@ impl Action {
             Action::Bank { .. }
             | Action::Focus(_)
             | Action::Instrument { .. }
-            | Action::KeyMode(_) => {
+            | Action::KeyMode(_)
+            | Action::Synth { .. }
+            | Action::DrumStep { .. }
+            | Action::Flam => {
                 return None;
             }
         })
@@ -369,6 +444,36 @@ impl Default for State {
         }
     }
 }
+
+/// A Program Synth sequence that programs a playable pattern (task-189): played note by note
+/// (each note-on, then its note-off) on the remote channel, it sets the shown pattern of the
+/// 303-1, cleared before (its Clear button: every step a rest), to C (accented), D#, G and the
+/// high C on steps 1..4, and toggles the 808's BD on steps 1, 5, 9 and 13. A pitch key only sets
+/// the pitch of the edit step (`sub_43F590`); a step sounds only once its Note/Pause makes it a
+/// note, so each key comes after its step's Note/Pause (a toggle: on a step that is a note
+/// already it makes a rest); in pitch mode the key then moves to the next step. The `midi_source`
+/// example plays it for the user's check, and orb-ui's tests play it through the app.
+pub const PROGRAM_SYNTH_DEMO: [(u8, &str); 19] = [
+    (95, "Program Synth from Keyboard"),
+    (65, "focus: 303-1"),
+    (32, "303 Pitch Mode on (the edit step goes to step 1)"),
+    (29, "303 Note/Pause: step 1 is a note"),
+    (27, "303 Accent on step 1"),
+    (12, "303 key C: step 1, then step 2"),
+    (29, "303 Note/Pause: step 2 is a note"),
+    (15, "303 key D#: step 2, then step 3"),
+    (29, "303 Note/Pause: step 3 is a note"),
+    (19, "303 key G: step 3, then step 4"),
+    (29, "303 Note/Pause: step 4 is a note"),
+    (24, "303 key high C: step 4, then step 5"),
+    (32, "303 Pitch Mode off"),
+    (67, "focus: 808"),
+    (29, "808 instrument BD"),
+    (12, "808 BD step 1"),
+    (16, "808 BD step 5"),
+    (20, "808 BD step 9"),
+    (24, "808 BD step 13"),
+];
 
 /// The pattern sections' devices, by row.
 pub const ROWS: [Device; 4] = [
@@ -427,6 +532,11 @@ pub struct StandardMapping {
     pub state: State,
     /// The bank each pattern section shows.
     bank: [u8; 4],
+    /// The focused row 0..=3, which the Program Synth notes program.
+    focus: u8,
+    /// The 303 buttons held by a note: (the note, the synth, the button). Its note-off releases
+    /// that button whatever the focus and the mode are by then.
+    held: Vec<(u8, u8, SynthButton)>,
     parser: Parser,
     messages: Vec<Timed<Message>>,
 }
@@ -439,6 +549,49 @@ impl StandardMapping {
     /// The bank row `r` shows: the one a bank note chose, or the selected pattern's.
     pub fn bank(&self, r: usize) -> u8 {
         self.bank[r]
+    }
+
+    /// Row `r` shows bank `bank` (0..=3): the panel's bank button was pressed (the standalone
+    /// app keeps the two in step, task-373).
+    pub fn set_bank(&mut self, r: usize, bank: u8) {
+        self.bank[r] = bank.min(3);
+    }
+
+    /// The focused row: 0 and 1 the 303s, 2 the 808, 3 the 909.
+    pub fn focus(&self) -> u8 {
+        self.focus
+    }
+
+    /// Row `r` (0..=3) has the focus: the panel's focus moved (the standalone app keeps the two
+    /// in step).
+    pub fn set_focus(&mut self, r: u8) {
+        self.focus = r.min(3);
+    }
+
+    /// Lets go of every 303 button a note holds, appending the releases to `out` (at `time`):
+    /// the caller's MIDI input closed, its channel or the keyboard mode changed, or another song
+    /// came (`docs/standard_midi_mapping.md` section 10). The notes' note-offs then do nothing.
+    pub fn release_held(&mut self, time: u64, out: &mut Vec<Timed<Action>>) {
+        self.drain_held(&mut |a| out.push(Timed { time, event: a }));
+    }
+
+    fn drain_held(&mut self, push: &mut impl FnMut(Action)) {
+        for (_, synth, button) in self.held.drain(..) {
+            push(Action::Synth {
+                synth,
+                button,
+                pressed: false,
+            });
+        }
+    }
+
+    /// The keyboard mode becomes `mode` (a note): a change lets go of the held buttons.
+    fn set_mode(&mut self, mode: KeyMode, push: &mut impl FnMut(Action)) {
+        if mode != self.mode {
+            self.drain_held(push);
+        }
+        self.mode = mode;
+        push(Action::KeyMode(mode));
     }
 
     /// Takes the song's state from a player snapshot. A section whose pattern changed shows that
@@ -488,6 +641,71 @@ impl StandardMapping {
                 note,
                 velocity,
             } if channel == self.channel && velocity > 0 => self.note_on(note, &mut push),
+            Message::NoteOn { channel, note, .. } | Message::NoteOff { channel, note, .. }
+                if channel == self.channel =>
+            {
+                self.note_off(note, &mut push)
+            }
+            _ => {}
+        }
+    }
+
+    /// A note-off: only a 303 button its note-on pressed acts on it, released as the mouse
+    /// releases it (`sub_4402AB` passes the "on" flag to the button, `sub_425227`). The button
+    /// is the one the note pressed, whatever the focus and the mode are now (the original routes
+    /// the note-off by the focus and the mode of the moment: section 10).
+    fn note_off(&mut self, note: u8, push: &mut impl FnMut(Action)) {
+        if let Some(i) = self.held.iter().position(|h| h.0 == note) {
+            let (_, synth, button) = self.held.remove(i);
+            push(Action::Synth {
+                synth,
+                button,
+                pressed: false,
+            });
+        }
+    }
+
+    /// A note-on below 64 in Program Synth mode, to the focused section (0x42EBC4).
+    fn program(&mut self, note: u8, push: &mut impl FnMut(Action)) {
+        let r = self.focus;
+        if r < 2 {
+            // `sub_4402AB`
+            if let Some(button) = SynthButton::of_note(note) {
+                // the same note again without its note-off (the focus moved in between, or two
+                // sources share the channel): the button it held before is let go first
+                if let Some(i) = self.held.iter().position(|h| h.0 == note) {
+                    let (_, synth, old) = self.held.remove(i);
+                    if (synth, old) != (r, button) {
+                        push(Action::Synth {
+                            synth,
+                            button: old,
+                            pressed: false,
+                        });
+                    }
+                }
+                self.held.push((note, r, button));
+                push(Action::Synth {
+                    synth: r,
+                    button,
+                    pressed: true,
+                });
+            }
+            return;
+        }
+        // `sub_4435D9` (808), `sub_447680` (909)
+        let device = ROWS[r as usize];
+        match note {
+            12..=27 => push(Action::DrumStep {
+                device,
+                step: note - 12,
+            }),
+            // the 909's 34 and 36 compute 6 and 8 from copy-protection globals
+            // (0x447C3C, 0x447C90): their intended values [G]
+            28..=39 => push(Action::Instrument {
+                device,
+                index: note - 28,
+            }),
+            40 if device == Device::Tr909 => push(Action::Flam),
             _ => {}
         }
     }
@@ -497,22 +715,16 @@ impl StandardMapping {
         let st = &mut self.state;
         match note {
             64 => {
-                self.mode = match self.mode {
+                let mode = match self.mode {
                     KeyMode::Synth => KeyMode::Patterns,
                     KeyMode::Patterns => KeyMode::Synth,
                 };
-                push(Action::KeyMode(self.mode));
+                self.set_mode(mode, push);
             }
-            95 => {
-                self.mode = KeyMode::Synth;
-                push(Action::KeyMode(self.mode));
-            }
-            96 => {
-                self.mode = KeyMode::Patterns;
-                push(Action::KeyMode(self.mode));
-            }
-            // Program Synth from Keyboard: the step programming, not mapped
-            0..64 if self.mode == KeyMode::Synth => {}
+            95 => self.set_mode(KeyMode::Synth, push),
+            96 => self.set_mode(KeyMode::Patterns, push),
+            // Program Synth from Keyboard: the step programming
+            0..64 if self.mode == KeyMode::Synth => self.program(note, push),
             12..=63 => {
                 let r = ((note - 12) / 13) as usize;
                 let k = (note - 12) % 13;
@@ -544,7 +756,10 @@ impl StandardMapping {
                     }
                 }
             }
-            65..=68 => push(Action::Focus(note - 65)),
+            65..=68 => {
+                self.focus = note - 65;
+                push(Action::Focus(note - 65));
+            }
             69 => {
                 st.playing = true;
                 push(Action::Play);
@@ -938,6 +1153,7 @@ mod tests {
             let mut m = StandardMapping::new();
             m.mode = mode;
             // every note on and off on the other channels, and every note-off on the remote one
+            // (which only releases a 303 button that its note-on pressed: none here)
             let mut bytes = vec![];
             for ch in 1..16u8 {
                 for n in 0..128u8 {
@@ -1019,13 +1235,23 @@ mod tests {
             run(&mut m, &[0x90, 95, 1]),
             [Action::KeyMode(KeyMode::Synth)]
         );
-        // Program Synth mode: notes below 64 are the step programming, not mapped
-        assert!(run(&mut m, &[0x90, 19, 1, 0x90, 12, 1]).is_empty());
-        // the other notes work in both modes
+        // Program Synth mode: notes below 64 are the step programming (the 303-1's keys here)
+        assert_eq!(
+            run(&mut m, &[0x90, 19, 1, 0x90, 12, 1]),
+            [
+                synth(0, SynthButton::Key(7), true),
+                synth(0, SynthButton::Key(0), true)
+            ]
+        );
+        // the other notes work in both modes; the mode change lets go of the held keys first
         assert_eq!(run(&mut m, &[0x90, 66, 1]), [Action::Focus(1)]);
         assert_eq!(
             run(&mut m, &[0x90, 64, 1, 0x80, 64, 0]),
-            [Action::KeyMode(KeyMode::Patterns)]
+            [
+                synth(0, SynthButton::Key(7), false),
+                synth(0, SynthButton::Key(0), false),
+                Action::KeyMode(KeyMode::Patterns)
+            ]
         );
         assert_eq!(
             run(&mut m, &[0x90, 64, 1]),
@@ -1036,6 +1262,215 @@ mod tests {
             [Action::KeyMode(KeyMode::Patterns)]
         );
         assert_eq!(run(&mut m, &[0x90, 19, 1]), [dp(Device::Tb303_1, 1, 2)]);
+    }
+
+    fn synth(synth: u8, button: SynthButton, pressed: bool) -> Action {
+        Action::Synth {
+            synth,
+            button,
+            pressed,
+        }
+    }
+
+    /// A mapping in Program Synth mode with the focus on row `r`, by the notes 95 and 65 + r.
+    fn programming(r: u8) -> StandardMapping {
+        let mut m = StandardMapping::new();
+        assert_eq!(
+            run(&mut m, &[0x90, 95, 1, 0x80, 95, 0, 0x90, 65 + r, 1]),
+            [Action::KeyMode(KeyMode::Synth), Action::Focus(r)]
+        );
+        assert_eq!(m.focus(), r);
+        m
+    }
+
+    /// The 303's notes 12..32 (`sub_4402AB`): each presses its button on the note-on and
+    /// releases it on the note-off; 30 and 31 are both Back (OB-25); nothing else below 64.
+    #[test]
+    fn program_synth_303_buttons_press_and_release() {
+        for r in 0..2u8 {
+            let mut m = programming(r);
+            let mut want = vec![];
+            let mut bytes = vec![];
+            for n in 0..64u8 {
+                bytes.extend([0x90, n, 100, 0x80, n, 0]);
+                let b = match n {
+                    12..=24 => SynthButton::Key(n - 12),
+                    25 => SynthButton::Down,
+                    26 => SynthButton::Up,
+                    27 => SynthButton::Accent,
+                    28 => SynthButton::Slide,
+                    29 => SynthButton::NotePause,
+                    30 | 31 => SynthButton::Back,
+                    32 => SynthButton::PitchMode,
+                    _ => continue,
+                };
+                want.push(synth(r, b, true));
+                want.push(synth(r, b, false));
+            }
+            assert_eq!(run(&mut m, &bytes), want, "303-{}", r + 1);
+            // a velocity-0 note-on releases (orb's note-off, section 10)
+            assert_eq!(
+                run(&mut m, &[0x90, 27, 9, 27, 0]),
+                [
+                    synth(r, SynthButton::Accent, true),
+                    synth(r, SynthButton::Accent, false)
+                ]
+            );
+        }
+        // the button names are the panel's ids
+        let names: Vec<String> = (12..=32u8)
+            .map(|n| SynthButton::of_note(n).unwrap().name())
+            .collect();
+        let mut want: Vec<String> = (0..13).map(|k| format!("key{k}")).collect();
+        want.extend(
+            [
+                "down",
+                "up",
+                "accent",
+                "slide",
+                "note_pause",
+                "back",
+                "back",
+                "pitch_button",
+            ]
+            .map(String::from),
+        );
+        assert_eq!(names, want);
+    }
+
+    /// The drum machines' notes (`sub_4435D9`, `sub_447680`): 12..27 toggle steps 1..16 of the
+    /// selected instrument, 28..39 select instruments 0..11, the 909's 40 the Flam button; on
+    /// the note-on only.
+    #[test]
+    fn program_synth_drum_steps_instruments_and_flam() {
+        for (r, device) in [(2u8, Device::Tr808), (3, Device::Tr909)] {
+            let mut m = programming(r);
+            let mut bytes = vec![];
+            for n in 0..64u8 {
+                bytes.extend([0x90, n, 100, 0x80, n, 0]);
+            }
+            let mut want: Vec<Action> = (0..16)
+                .map(|step| Action::DrumStep { device, step })
+                .collect();
+            want.extend((0..12).map(|index| Action::Instrument { device, index }));
+            if device == Device::Tr909 {
+                want.push(Action::Flam);
+            }
+            assert_eq!(run(&mut m, &bytes), want, "{device:?}");
+        }
+        // the 909's 34 and 36: the intended 6 and 8
+        let mut m = programming(3);
+        assert_eq!(
+            run(&mut m, &[0x90, 34, 1, 0x90, 36, 1]),
+            [
+                Action::Instrument {
+                    device: Device::Tr909,
+                    index: 6
+                },
+                Action::Instrument {
+                    device: Device::Tr909,
+                    index: 8
+                }
+            ]
+        );
+    }
+
+    /// The focus the Program Synth notes go to: the focus notes', or the panel's
+    /// ([`StandardMapping::set_focus`]); the notes from 64 up work as in Select Patterns, and
+    /// Select Patterns mode gives the pattern notes again.
+    #[test]
+    fn program_synth_follows_the_focus_and_the_mode() {
+        let mut m = programming(0);
+        m.set_focus(2);
+        assert_eq!(
+            run(&mut m, &[0x90, 12, 1]),
+            [Action::DrumStep {
+                device: Device::Tr808,
+                step: 0
+            }]
+        );
+        assert_eq!(
+            run(&mut m, &[0x90, 66, 1, 0x90, 29, 1]),
+            [Action::Focus(1), synth(1, SynthButton::NotePause, true)]
+        );
+        // a mode change lets go of the held button first; its note-off then does nothing
+        assert_eq!(
+            run(&mut m, &[0x90, 96, 1, 0x80, 29, 0, 0x90, 25, 1]),
+            [
+                synth(1, SynthButton::NotePause, false),
+                Action::KeyMode(KeyMode::Patterns),
+                dp(Device::Tb303_2, 0, 0)
+            ]
+        );
+    }
+
+    /// A note held again without its note-off, after the focus moved to the other 303: the
+    /// first 303's button is let go, the second's pressed, and the note-off releases that one.
+    #[test]
+    fn a_retriggered_note_lets_go_of_the_button_it_held() {
+        let mut m = programming(0);
+        assert_eq!(
+            run(&mut m, &[0x90, 27, 1]),
+            [synth(0, SynthButton::Accent, true)]
+        );
+        m.set_focus(1);
+        assert_eq!(
+            run(&mut m, &[0x90, 27, 1]),
+            [
+                synth(0, SynthButton::Accent, false),
+                synth(1, SynthButton::Accent, true)
+            ]
+        );
+        // the same button again: pressed again, nothing released (the panel ignores it)
+        assert_eq!(
+            run(&mut m, &[0x90, 27, 1]),
+            [synth(1, SynthButton::Accent, true)]
+        );
+        assert_eq!(
+            run(&mut m, &[0x80, 27, 0]),
+            [synth(1, SynthButton::Accent, false)]
+        );
+        assert!(run(&mut m, &[0x80, 27, 0]).is_empty());
+    }
+
+    /// A held 303 button is released by its own note-off, whatever the focus is by then
+    /// (section 10: the original routes the note-off by the focus of the moment).
+    #[test]
+    fn a_held_button_is_released_by_its_note_off_after_a_focus_change() {
+        let mut m = programming(0);
+        assert_eq!(
+            run(&mut m, &[0x90, 27, 1, 0x90, 30, 1]),
+            [
+                synth(0, SynthButton::Accent, true),
+                synth(0, SynthButton::Back, true)
+            ]
+        );
+        // the 808 gets the focus (a note, then the panel's set_focus), then the note-offs
+        assert_eq!(run(&mut m, &[0x90, 67, 1]), [Action::Focus(2)]);
+        m.set_focus(3);
+        assert_eq!(
+            run(&mut m, &[0x80, 27, 0, 0x90, 30, 0]),
+            [
+                synth(0, SynthButton::Accent, false),
+                synth(0, SynthButton::Back, false)
+            ]
+        );
+        // released once: a second note-off does nothing
+        assert!(run(&mut m, &[0x80, 27, 0]).is_empty());
+        // the caller lets go of everything (another song, the channel, the input)
+        let mut m = programming(1);
+        run(&mut m, &[0x90, 12, 1, 0x90, 32, 1]);
+        let mut out = vec![];
+        m.release_held(7, &mut out);
+        let got: Vec<_> = out.iter().map(|t| (t.time, t.event)).collect();
+        assert_eq!(
+            got,
+            [
+                (7, synth(1, SynthButton::Key(0), false)),
+                (7, synth(1, SynthButton::PitchMode, false))
+            ]
+        );
+        assert!(run(&mut m, &[0x80, 12, 0, 0x80, 32, 0]).is_empty());
     }
 
     #[test]
@@ -1196,6 +1631,12 @@ mod tests {
                 index: 0,
             },
             Action::KeyMode(KeyMode::Synth),
+            synth(0, SynthButton::Back, true),
+            Action::DrumStep {
+                device: Device::Tr909,
+                step: 3,
+            },
+            Action::Flam,
         ] {
             assert!(a.command().is_none(), "{a:?}");
         }

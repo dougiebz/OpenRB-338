@@ -97,6 +97,22 @@ pub fn named_type_resources<'a>(
     d: &'a [u8],
     type_name: &str,
 ) -> Result<Vec<Resource<'a>>, SampleError> {
+    type_resources(d, |pe, name| {
+        name & 0x8000_0000 != 0 && pe.name(name & 0x7FFF_FFFF).as_deref() == Some(type_name)
+    })
+}
+
+/// The resources of the numbered type `type_id` (2, `RT_BITMAP`: `orb mod pack-standard-1x`
+/// reads ReBirth 1.5's panel bitmaps), as [`named_type_resources`].
+pub fn id_type_resources(d: &[u8], type_id: u16) -> Result<Vec<Resource<'_>>, SampleError> {
+    type_resources(d, |_, name| name == u32::from(type_id))
+}
+
+/// The resources of the type whose directory entry's name field `is_type` accepts.
+fn type_resources<'a>(
+    d: &'a [u8],
+    is_type: impl Fn(&Pe, u32) -> bool,
+) -> Result<Vec<Resource<'a>>, SampleError> {
     if d.get(..2) != Some(b"MZ") {
         return Err(bad("not a PE file (no MZ header)"));
     }
@@ -149,7 +165,7 @@ pub fn named_type_resources<'a>(
 
     let mut out = Vec::new();
     for (name, off) in p.entries(0)? {
-        if name & 0x8000_0000 == 0 || p.name(name & 0x7FFF_FFFF).as_deref() != Some(type_name) {
+        if !is_type(&p, name) {
             continue;
         }
         if off & 0x8000_0000 == 0 {

@@ -90,7 +90,7 @@
     <li><b>The whole machine on screen:</b> the two 303 bass lines, the 808 and the 909, the
       mixer, and the delay, distortion, PCF and compressor, with pattern and song mode, loop,
       shuffle and recording, on a scalable vector panel in the original's layout.</li>
-    <li><b>Mod skins, fully functional:</b> View > Classic puts the loaded mod's original panel
+    <li><b>Mod skins, fully functional:</b> <b>View &gt; Classic</b> puts the loaded mod's original panel
       art on the machine.</li>
     <li><b>Pattern editors:</b> floating editors for the 303, 808 and 909 patterns, with a step
       grid and a piano roll for the 303s, in the app and in the plugin.</li>
@@ -100,17 +100,23 @@
     <li><b>Audio export</b> of the loop to WAV, FLAC or Ogg Vorbis.</li>
     <li><b>A VST 3 instrument plugin</b> with the same engine and panel, with three
       modes (Note, Latch Pattern, Gate Pattern) and MIDI mappings for the pattern selection.
-      Per-device outputs (303-1, 303-2, 808, 909) and one output for each drum instrument, 22
-      in all. Options > Output Routing chooses what stays in the Mix.</li>
-    <li><b>The <code>orb</code> command-line tool:</b> renders a song to WAV, FLAC or Ogg far
-      faster than real time, plays it, prints its facts, and works with mods.</li>
+      Besides the Mix: an output for each device (303-1, 303-2, 808, 909) and one for each drum
+      instrument, 26 in all. <b>Options &gt; Output Routing</b> chooses what stays in the Mix, and whether a
+      device's delay echoes follow it to its own output.</li>
+    <li><b>Effect plugins:</b> the PCF, Distortion, Delay and Compressor as separate VST 3
+      effects with their own panels, to use ReBirth's effects on any track. The Delay works as a
+      send effect; the Compressor has Stereo Link.</li>
+    <li><b>The <code>orb</code> and <code>orb-play</code> command-line tools:</b> render a song
+      to WAV, FLAC or Ogg, play it (<code>orb-play</code>), print its facts, work with mods and
+      more.</li>
     <li><b>macOS, Windows and Linux,</b> on Intel/x64 and ARM.</li>
   </ul>
 </section>
 
 <section id="web" class="plate">
   <h2 class="hdr pat">Web app</h2>
-  <p>Play, edit and export songs in the browser. No install.</p>
+  <p>Play, edit and export songs in the browser. Explore the vast song collection with
+    <b>File &gt; Open from Collection...</b> or <b>Options &gt; Radio Mode</b>.</p>
   <p><a class="button" id="web-link" href="web/" target="_blank" rel="noopener"><img class="bi" src="img/favicon.svg" width="26" height="26" alt=""><span class="bl">
     <span class="bt">Open</span></span></a></p>
 </section>
@@ -118,11 +124,6 @@
 <section id="download" class="plate">
   <h2 class="hdr fx">Download</h2>
   <p class="release">Release <a class="lcd" href="{{RELEASE_URL}}">{{VERSION}}</a></p>
-  <div class="warn" id="clap-notice"><b>The CLAP plugin is no longer supported.</b> The Windows
-    installer and the macOS plugin .pkg delete the old <code>OpenRB-338.clap</code> when you
-    upgrade. With the .dmg or on Linux, delete it by hand: <code>/Library/Audio/Plug-Ins/CLAP</code>
-    (macOS), <code>~/.clap</code> or <code>/usr/lib/clap</code> (Linux). A project saved with the
-    CLAP plugin needs the VST3 loaded in its place.</div>
   <div class="tabs" role="tablist" aria-label="Operating system"></div>
   <div id="panels">
 {{PANELS}}
@@ -153,6 +154,16 @@
   <p class="small">Their repositories on GitHub:
     <a href="https://github.com/pingw33n/rb-songs">rb-songs</a>,
     <a href="https://github.com/pingw33n/rb-mods">rb-mods</a>.</p>
+</section>
+
+<section id="questions" class="plate">
+  <h2 class="hdr fx">Got a question?</h2>
+  <ul class="face">
+    <li><a href="https://www.reddit.com/r/Rebirth338/">Ask on Reddit</a> (r/Rebirth338)</li>
+    <li><a class="withico" href="{{REPO}}/issues"><svg class="osi" aria-hidden="true"
+      width="16" height="16" viewBox="0 0 16 16"><use href="#i-github"/></svg>Submit a GitHub
+      issue</a></li>
+  </ul>
 </section>
 </main>
 

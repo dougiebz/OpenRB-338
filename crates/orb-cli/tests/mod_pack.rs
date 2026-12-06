@@ -66,9 +66,38 @@ fn the_old_command_names_are_gone() {
     }
     let o = orb(&["mod", "--help"], &[]);
     let h = String::from_utf8_lossy(&o.stdout).into_owned();
-    for sub in ["recrypt", "unpack", "pack", "pack-standard"] {
+    for sub in [
+        "recrypt",
+        "unpack",
+        "pack",
+        "pack-standard",
+        "pack-standard-1x",
+    ] {
         assert!(h.contains(sub), "{sub} in {h}");
     }
+}
+
+/// `orb mod pack-standard-1x` (task-368) refuses a file that is not ReBirth 1.5's exe and
+/// writes nothing; the build itself needs the 1.5 exe, which no test has (docs/rbm.md 17.3).
+#[test]
+fn pack_standard_1x_refuses_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("ReBirth.exe");
+    std::fs::write(&exe, b"MZ not really").unwrap();
+    let out = dir.path().join("out.rbm");
+    let o = orb(
+        &[
+            "mod",
+            "pack-standard-1x",
+            "-o",
+            out.to_str().unwrap(),
+            "--rebirth-exe",
+        ],
+        &[&exe],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("ReBirth.exe"), "{}", text(&o));
+    assert!(!out.exists());
 }
 
 #[test]

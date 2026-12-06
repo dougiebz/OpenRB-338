@@ -971,6 +971,12 @@ impl Core {
         &self.engine.audio
     }
 
+    /// The same, mutable (for tests: the engine's pattern arrays are read through it).
+    #[doc(hidden)]
+    pub fn audio_mut(&mut self) -> &mut Audio {
+        &mut self.engine.audio
+    }
+
     /// The process side's commands `Audio::apply_now` refused: 0, as none of them carries a box,
     /// and only such a command is refused when the garbage queue is full (task-225).
     pub fn dropped_events(&self) -> u64 {

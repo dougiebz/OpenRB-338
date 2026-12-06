@@ -18,7 +18,10 @@
 //! - `pick` rows draw a strip whose frame is `base=` plus the index of the first control of `of=`
 //!   that is on (0 when none is): the pattern grid and the bank row;
 //! - `mark` rows draw their part when their drum machine's instrument `slot=` is selected (the
-//!   909's selected-instrument LED).
+//!   909's selected-instrument LED);
+//! - `fixed=1` (ReBirth 1.x's table, task-368): the frame's cell is the row's, `w + 1` across or `h
+//!   + 16` down, and the frame is drawn `w` x `h` whatever the bitmap's size (1.5's
+//!   `PICT_SEQ_CONTROL`, the switches, the displays).
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -31,6 +34,16 @@ use crate::model::{Look, peak_meter_frame};
 
 /// The classic skin's layout table.
 pub const CLASSIC_TSV: &str = include_str!("../../../../assets/ui/classic.tsv");
+
+/// The layout table of ReBirth 1.x's panel (task-368, docs/ui_spec.md section 27): 624 x 395,
+/// three rows (no 909), no compressor, no shuffle, the distortion's AMOUNT only.
+pub const CLASSIC_1X_TSV: &str = include_str!("../../../../assets/ui/classic_1x.tsv");
+
+/// Whether a mod of this INFO name is a ReBirth 1.x mod, drawn with 1.x's panel: the name
+/// starts with `(1.x)` (the user's convention, task-368).
+pub fn is_1x(name: &str) -> bool {
+    name.starts_with("(1.x)")
+}
 
 /// A row to draw: the row, its control index in the layout (a control), and for a `pick` row
 /// the control indices of its `of=` list.
@@ -89,9 +102,26 @@ impl ClassicSkin {
         })
     }
 
-    /// The classic skin of a kit: its bitmaps, the built-in ones where it has none.
+    /// The classic skin of a kit: its bitmaps, the built-in ones where it has none. A 1.x mod
+    /// ([`is_1x`]) gets ReBirth 1.x's panel ([`CLASSIC_1X_TSV`]); every other kit the 2.0
+    /// panel. Every bitmap is drawn at its own pixels, unscaled, as both originals do.
     pub fn of_kit(kit: &orb_cli::mods::Kit) -> Arc<Self> {
-        Arc::new(Self::new(CLASSIC_TSV, Bitmaps::of_kit(kit)).expect("classic.tsv"))
+        let b = Bitmaps::of_kit(kit);
+        if b.name.as_deref().is_some_and(is_1x) {
+            Arc::new(Self::new(CLASSIC_1X_TSV, b).expect("classic_1x.tsv"))
+        } else {
+            Arc::new(Self::new(CLASSIC_TSV, b).expect("classic.tsv"))
+        }
+    }
+
+    /// Whether this is ReBirth 1.x's panel (624 x 395, task-368).
+    pub fn is_1x(&self) -> bool {
+        self.layout.size.y < bitmaps::H as f32
+    }
+
+    /// The panel's size in units, as composed.
+    fn size(&self) -> [usize; 2] {
+        [self.layout.size.x as usize, self.layout.size.y as usize]
     }
 
     /// The classic skin with the built-in kit's bitmaps (made once).
@@ -108,7 +138,8 @@ impl ClassicSkin {
         &self.bitmaps
     }
 
-    /// The scale N of the bitmap set: the panel is composed at 624N x 510N pixels.
+    /// The scale N of the bitmap set: the panel is composed at N times its size (624 x 510, or
+    /// 624 x 395 for 1.x).
     pub fn scale(&self) -> usize {
         self.bitmaps.scale()
     }
@@ -184,7 +215,10 @@ impl ClassicSkin {
                 let (x, y) = place(c);
                 for (i, d) in bitmaps::digits(p.display(&c.id), k).into_iter().enumerate() {
                     let x = x + pitch * i as i32;
-                    o.push(Op::h(id, n, d, x, y, pitch, c.h as i32));
+                    o.push(Op {
+                        fixed: fixed(c),
+                        ..Op::h(id, n, d, x, y, pitch, c.h as i32)
+                    });
                 }
             }
             _ => {
@@ -212,7 +246,7 @@ impl ClassicSkin {
 
     /// The panel image of the state of `f` at the set's scale.
     pub fn compose(&self, f: &Frame) -> ColorImage {
-        bitmaps::compose(&self.bitmaps, &self.ops(f))
+        bitmaps::compose_sized(&self.bitmaps, &self.ops(f), self.size())
     }
 
     /// The panel image of `panel` at the time `now`, with nothing held and no note-mode
@@ -261,7 +295,13 @@ fn op(c: &Ctl, id: u16, n: u16, frame: u16) -> Op {
         y,
         w: c.w as i32,
         h: c.h as i32,
+        fixed: fixed(c),
     }
+}
+
+/// Whether the row draws with ReBirth 1.x's fixed frame cells (`fixed=1`, task-368).
+fn fixed(c: &Ctl) -> bool {
+    c.param("fixed") == Some("1")
 }
 
 impl Skin for ClassicSkin {
@@ -281,7 +321,7 @@ impl Skin for ClassicSkin {
             return;
         };
         if cache.tex.is_none() || cache.ops != ops {
-            let img = bitmaps::compose(&self.bitmaps, &ops);
+            let img = bitmaps::compose_sized(&self.bitmaps, &ops, self.size());
             cache.composed += 1;
             match &mut cache.tex {
                 Some(t) => t.set(img, TextureOptions::NEAREST),

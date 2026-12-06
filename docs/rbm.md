@@ -1491,3 +1491,113 @@ bytes); it and anything read from it are never committed.
   `recrypt --iso` equal to the `--rb20ful` form and to the pinned SHA-256s of the recrypted mods.
   `standard_mod.rs`'s reproduction test takes the exe and the DLL from `ORB_CD_ISO`. The LZX path is
   covered only by the gated tests.
+
+## 17. ReBirth 1.5's panel and the 1.x mods (task-368, 2026-12-04)
+
+### 17.1 ReBirth 1.5's `ReBirth.exe` [C, read from the user's copy]
+
+ReBirth 1.5 is one program, `ReBirth.exe` (2,531,840 bytes, SHA-256
+`3990af4d0304b75c99b60d8a65d562fb98b4480cd78aeb402aaba59d222d5a19`); the user's IDA database of
+it is outside the repository and the CD image has only 2.01, so no test reads it. Its resources:
+
+| Type | IDs | What |
+|---|---|---|
+| `RT_BITMAP` (2) | 12015 .. 12563, 51 | the panel, 8-bit `BI_RLE8` DIBs, each with its own 256-color palette: 2.0's panel ids (13.1) without 12564 .. 12571 (the 909, the compressor, the shuffle button), plus 12553 (836 x 58, which no code references: no immediate 12553 in the exe) |
+| `RT_BITMAP` (2) | 13000 .. 13002 | 471 x 340, 4-bit `BI_RLE4`: the about screens (13000 the one with the 1.5 logo) |
+| `RT_BITMAP` (2) | 135 .. 139 | 24-bit [G: not traced] |
+| `"AIFF"` | 1000 .. 1024 | the 808's 24 samples and the startup sound (1024): **byte for byte ReBirth 2.01's** (`ReBirth.dll` 1000 .. 1023 and 1024, so the ids map to the slot names as 2.01's, `rbm::slot_name`) |
+| `"CLUT"` | 12999 | 768 bytes, a palette [G: not traced] |
+| `"SONG"` | 128 | 16,384 bytes [G: the default song, not traced] |
+
+Eight panel bitmaps have another size than 2.0's (the rest are 2.0's sizes):
+
+| Id | 1.5 | 2.01 | Why |
+|---|---|---|---|
+| 12061 | 82 x 83 | 82 x 98 | the master section has no COMP switch |
+| 12062 | 16 x 395 | 16 x 510 | the panel is 395 high (three rows) |
+| 12064 | 82 x 104 | 82 x 111 | the PCF section |
+| 12559 .. 12563 | 67 x 25 | 65 x 25 | Play, Stop, Rewind, Fast forward, Record: frames 33 wide, not 32 |
+
+The panel's layout and how 1.x draws a bitmap of another size, read in the same exe, are
+docs/ui_spec.md section 27.
+
+### 17.2 The 1.x mods and their sources
+
+A ReBirth 1.x mod was a whole ReBirth 1.x program (`.exe`) with its resources replaced
+(`RT_BITMAP` panel bitmaps, some of them 24-bit uncompressed, and `"AIFF"` samples). The user's
+archive `ReBirth 1.5 mods (rebirth.cz) + sources.zip` (outside the repository) holds 61 zips, one
+per mod: the mod's `.exe` (read here only as data, never run), an earlier extraction of its
+resources as `.bmp` / `.aif` files, and the mod's demo songs and texts.
+
+The user's collection (section 11) holds 59 mods named `(1.x) ...` (INFO name and file name),
+converted from those `.exe`s by an earlier conversion into recrypted `.rbm`s; each one's
+description names its original (`Original: <exe>, <date>.`). Their form before task-368
+(read with `orb mod unpack`): 50 panel JPEGs (the 51 ids of 17.1 less 12553), baseline JFIF,
+4:4:4, IJG quality 92; the eight bitmaps of the table above **stretched to the 2.0 sizes** in all
+59 (Lanczos matched best: mean |difference| 3.3 on 12061 of `(1.x) AabArpRb`, against 3.7
+bicubic, 4.4 bilinear, 6.7 nearest); `splash.jpg` 256 x 185, for a mod without its own picture
+1.5's about screen 13000 decoded wrongly (only the lower part, shifted; Pillow 11's RLE4 decode
+gives the same picture, mean |difference| 1.6); the 808's 24 samples and `Startup.aif`; the
+INFO and `Demo.rbs` of the mod.
+
+**A note in the archive** (`_conversion into v2.0 mod notes.txt`, not written by the user) was
+treated as an unverified hint; what was checked:
+- "unused: 12553" [C: no reference in the 1.5 exe]; "unused: 135 .. 139" [not checked];
+- "1000.aif > TR808BD.aif .. 1024.aif > Startup.aif" [C: 1.5's AIFF 1000 .. 1024 equal 2.01's
+  DLL resources of the same ids byte for byte, whose names are 2.01's slot table];
+- "Splash.jpg (256 x 200)" [wrong for the earlier conversion: its splashes are 256 x 185];
+- "non-standard (require resize)": a list of 27 bitmaps whose size some mods change [not used:
+  the reconversion scales nothing];
+- the 909 and compressor bitmaps it copies in, and "12569 from 12063 resized" [not used: a 1.x
+  mod has no 909 or compressor, and the 1.x panel draws none].
+
+### 17.3 The reconversion: `orb mod pack-1x` and `tools/rb1x_mods.py`
+
+`orb mod pack-1x --exe MOD.exe --like OLD.rbm -o OUT.rbm` (`crates/orb-cli/src/mod1x.rs`) makes
+a recrypted 1.x mod from the mod's `.exe`:
+- the 50 panel bitmaps (orb's own DIB decoder: RLE8, RLE4, uncompressed 4, 8, 24 and 32 bits,
+  bottom-up or top-down) as JPEGs **at the exe's own sizes, no scaling** (ReBirth 1.x draws
+  every bitmap 1:1, docs/ui_spec.md 27.5), with the `image` crate's encoder at quality 92 (4:4:4,
+  IJG's tables: the earlier form);
+- `splash.jpg`: the exe's 13000, decoded correctly, at 256 x 185 (Lanczos3), the size of the
+  earlier splashes;
+- the 808's samples and `Startup.aif`: the exe's AIFF resources 1000 .. 1024, byte for byte;
+- from `--like` (the earlier conversion): the INFO (name, description, version, URLs), the HEAD
+  and every other file (`Demo.rbs`), in its order.
+
+It prints the bitmaps whose size differs from ReBirth 1.5's own. `tools/rb1x_mods.py --archive
+ARCHIVE --mods MODS -o OUT [--rebirth15 ReBirth.exe]` runs it over the archive (the `.zip` or its
+unpacked folder): it reads the zips with `zipfile`, pairs each `(1.x)` mod of MODS with the
+`.exe` its description names (ignoring case; with several zips holding that `.exe`, the zip whose
+name starts most like the mod's), writes only the `.exe` to a temporary folder, and with
+`--rebirth15` also builds "(1.x) Standard ReBirth" (17.4).
+
+**The run of 2026-12-04.** All 59 mods converted, from the zip and from its unpacked folder
+alike, the same bytes on both runs. Two sources pair with no mod: `rb33L (2).zip`
+(`RB-33L (2).exe`, 2,048,000 bytes of 1998-04-03, another release of RB-33L) and
+`rb33-industrial (cracked).zip`, whose `RB33i3o3iND.exe` is byte for byte the one of
+`rb33i industrial (3o3ind).zip` (SHA-256 `87b0a5da...6662`), which the mod pairs with. Every
+mod's samples, `Demo.rbs` and INFO equal the earlier conversion's byte for byte (all 59), so
+the songs' renders (section 11.5) do not change. 16 `.exe`s carry 24-bit bitmaps (Alien
+Birth's and Pitch White's about screens, Bluesteel, Dr110, Emphasis, Hempomat, ReGrap,
+ReLoOp, ReVirus, Reacid, Wobble, alpha6, alphajun, anokha, neonRebirth, tanb303). Sizes other
+than ReBirth 1.5's own remain in 19 mods: they are the mods' own bitmaps (e.g. 12507 1705 x 30
+in Massen GreyTop and RedTop, ReLoOp, TechnoBox, alpha6, alphajun; tanb303 and moonunit redrew
+the backgrounds a few pixels larger; ReGrap's selector 12525 is 1 x 1; resist CS-33 changes 21);
+1.x drew them as they are (docs/ui_spec.md 27.5). The mods are in the user's collection and in
+`tests/refs/thirdparty_mods.json` as `"original": false` entries (the slots unchanged, the files
+and the file's SHA-256 new). The unit tests of `mod1x.rs` cover the decoder (RLE8, RLE4,
+uncompressed 8 and 24 bits, errors) and the JPEG form; `tools/rb1x_mods_test.py` the archive
+walk and the pairing; no test reads the archive or an `.exe`.
+
+### 17.4 "(1.x) Standard ReBirth": `orb mod pack-standard-1x`
+
+`orb mod pack-standard-1x --rebirth-exe ReBirth.exe -o OUT.rbm` builds ReBirth 1.5's own look as
+a 1.x mod the same way (its 50 panel bitmaps at their own sizes and 13000 as the splash), with
+**no samples** (all 25 of the exe equal the built-in kit's, 17.1), the INFO name
+`(1.x) Standard ReBirth`, version 1.0.0 and the web page of the converted mods. From the exe of
+17.1: 318,982 bytes, SHA-256 `6556a6f2d91a5eb5c31dae63d3a5ba504c7a4bb1928ea73bcd0cf82dd5ba0cf3`,
+the same on every run; in the collection as `(1.x) Standard ReBirth.rbm` and in the manifest
+(395 mods since 2026-12-04). Its panel JPEGs decode to within mean |difference| 0.6 .. 1.7 of the
+same bitmaps of `(1.x) AabArpRb`, whose exe has 1.5's own look (JPEG noise), and the unscaled
+ones within the decoder's: orb's DIB decoder and Pillow's agree on the 8-bit bitmaps.

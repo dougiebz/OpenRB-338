@@ -19,7 +19,7 @@ required-features = ["cli"]
 # takes the library without them, and `encode` refuses Ogg there.
 [features]
 default = ["cli", "ogg"]
-cli = ["ogg", "dep:clap", "dep:claxon", "dep:ctrlc"]
+cli = ["ogg", "dep:clap", "dep:claxon", "dep:ctrlc", "dep:image"]
 ogg = ["dep:vorbis_rs"]
 
 [dependencies]
@@ -35,6 +35,9 @@ serde_json = "1.0.154"
 sha2 = "0.10"
 cab = "=0.6.0"
 ctrlc = { version = "3.5.2", optional = true }
+# orb mod pack-standard-1x (task-368): the Lanczos resize and the JPEG encoder; orb-ui has the
+# same version.
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 
 [dev-dependencies]
 # The gated tests' external inputs (task-121); a dev-dependency cycle (it uses orb_cli::cd).

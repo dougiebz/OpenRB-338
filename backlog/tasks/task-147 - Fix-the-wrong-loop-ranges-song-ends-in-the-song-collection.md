@@ -1,10 +1,11 @@
 ---
 id: TASK-147
 title: Fix the wrong loop ranges (song ends) in the song collection
-status: To Do
+status: Done
 assignee:
   - '@pingw33n'
-created_date: '2026-10-29 14:56'
+created_date: 2026-10-29 14:56
+updated_date: '2026-12-04T08:25:00Z'
 labels:
   - tests
 dependencies:
@@ -46,3 +47,9 @@ What (the user's work, in ReBirth or OpenRB-338):
 - [ ] #1 Every song of the truncated list is fixed or judged right as it is
 - [ ] #2 The task-129 manifest is regenerated for the resaved songs, and the gated songs test passes
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The user closed this task on 2026-12-04 without changes to the collection.
+<!-- SECTION:FINAL_SUMMARY:END -->

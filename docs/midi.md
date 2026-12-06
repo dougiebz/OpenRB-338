@@ -3,8 +3,9 @@
 MIDI came into scope on 2026-11-13 (milestone m-7). This is the general MIDI document: the
 original's MIDI input, its settings, and what orb does with them. Tasks extend it: task-182 (this
 document and the Standard Mapping), task-183 (notes played live: the original has none, section
-4), task-184 (MIDI clock), task-188 (the standalone app's ports, Quick Mapping, the MIDI LED,
-recording by MIDI), task-199 (the plugin's own note mapping, section 5).
+4), task-184 (MIDI clock), task-373 (the standalone app's input port, its window and the MIDI
+LED, section 6), task-188 (Quick Mapping, recording by MIDI), task-199 (the plugin's own note
+mapping, section 5).
 
 **The mapping itself** (which CC and which note moves which control, with the addresses and the
 differences from the manual) is `docs/standard_midi_mapping.md`; this document does not repeat it.
@@ -27,6 +28,9 @@ Sources: the manual (`rebirth_2.01_manual.pdf`, "Remote MIDI Control", printed p
      queues it in a ring of 512 16-byte records (`+0x538`, write index `+0x2538`, 0x409104), and
      stores the first data byte at `+0x532` (0x40913D; [G] the controller number the Quick
      Mapping dialog's Learn field shows, task-188), then calls `sub_47FE66` (not read).
+
+  Before both, every message stamps the time of the MIDI LED (`sub_4091E5` at 0x408FF5;
+  section 6.1) [C].
 - **The dispatch.** The playing song's window drains the ring at idle time, up to 100 messages
   per call (`sub_42AC5D` → `sub_42EAAF`; `docs/standard_midi_mapping.md` section 1) [C]. A MIDI
   change so takes effect like a mouse change: the panel's message, then the next engine call that
@@ -63,8 +67,8 @@ the defaults of the three shifted fields are [G]. On the test machine the MIDI s
   Standard Mapping (`StandardMapping`), which turns timed MIDI bytes into timed `Action`s, each
   with the player's `Command` (`Action::command`) or a view change (the shown bank, the focus,
   the selected drum instrument, the keyboard mode). It does not know where the bytes come from:
-  the VST3 plugin will feed it the host's events with their sample offsets, task-188 a MIDI
-  port. Which 64-frame block applies an action is the caller's choice (the plugin: the first
+  the VST3 plugin feeds it the host's events with their sample offsets, the standalone app a
+  MIDI port (task-373, section 6). Which 64-frame block applies an action is the caller's choice (the plugin: the first
   block that starts at or after its time, never an earlier one, task-227); the layer only
   keeps the time.
 - **The state.** The toggles read a `State` (the mixer's switches, the effects' on switches, the
@@ -78,12 +82,14 @@ the defaults of the three shifted fields are [G]. On the test machine the MIDI s
   (`StandardMapping::mode`, default Select Patterns); no menu item, setting, port, LED or Quick
   Mapping (task-188). No Remote MIDI Control on/off: the original's is off by default [G]
   (section 2), orb's layer acts whenever a source feeds it (a deliberate difference; the plugin
-  and task-188 decide when to feed it). The layer's default channel is 1; the plugin
+  and the standalone app's input, section 6, decide when to feed it). The layer's default channel is 1; the plugin
   (`docs/plugin.md` section 8) feeds it only when its own Standard Mapping setting is on (off by
   default) and sets the channel to 16 by default, since channels 1..4 are the plugin's device
   channels (303-1, 303-2, 808, 909).
-- **Not mapped yet.** The Program Synth notes (step programming;
-  `docs/standard_midi_mapping.md` section 7): task-189.
+- **Program Synth notes** (step programming; `docs/standard_midi_mapping.md` section 7,
+  task-189): panel actions (`Action::Synth`, `Action::DrumStep`, `Action::Instrument`,
+  `Action::Flam`) for the section the layer's focus names; the standalone app applies them to
+  its panel (section 6.2), the plugin drops them (`docs/plugin.md` section 8).
 - **Differences from the original**: `docs/standard_midi_mapping.md` section 10.
 
 ## 4. Live play: notes that sound a device (task-183)
@@ -460,3 +466,88 @@ next loop (the clip, one loop long, ends the note at the clip's end). The notes 
 plugin in note mode are not sent, a section whose mixer channel is off (or whose pattern gate
 is closed) sends nothing, and it is always on. Where the notes come from and when they end:
 `docs/plugin.md` section 14.
+## 6. The standalone app's MIDI input (task-373)
+
+The user's design of 2026-12-04 (task-373; task-194 decided A: no live play). Quick Mapping,
+recording by MIDI and the Standard Mapping's other settings are task-188; MIDI clock task-184.
+
+### 6.1 The original's MIDI LED [C]
+
+Read in a read-only headless copy of `Rebirth.exe.i64` (2026-12-04):
+- **The stamp.** The input callback `sub_408FD4` calls `sub_4091E5` first (0x408FF5), before
+  the sync test, the Remote MIDI Control test and the channel test (section 1). It stores
+  `sub_48D5E6()` at `+0x504` of the MIDI object (0x4091F4; the object's ctor `sub_40D1D2` zeroes
+  it, 0x40D28F). `sub_48D5E6` calls slot `+0x14` of `dword_4DFB34`, the WinMM table
+  `sub_499090` fills with `GetProcAddress`: slot 5 is the name at 0x4D23C0, stored encoded
+  (each byte plus the next; decoding from the end, `b[j] -= b[j + 1]`, gives `timeGetTime`;
+  0x4D2360 gives `WinMM.dll`, 0x4D2370 `timeBeginPeriod`). So the stamp is in milliseconds, of
+  every message the port delivers: any channel, any type, with Remote MIDI Control off too.
+- **The test.** `sub_4091FE`: lit while `now > last` (0x409215, `jle`) and
+  `now < last + 300` (0x409226 `add eax, 12Ch`, 0x40922E `jge`), signed compares: **300 ms**
+  after the last message.
+- **The LED.** Its one caller is the transport's poll `sub_42A058` (vtable entry 0x4BBF80), at
+  0x42A6AE: lit, it sets the MIDI LED view (`+0x8C`) to frame 1 (0x42A6BC..0x42A6C7), else to
+  frame 0 (0x42A6CE..0x42A6D9). Bitmap 12041's frames are off, green, red: **green**, never red.
+  The Sync LED (`+0xB8`) after it takes `sub_40B4EF`'s value (0x42A6E5..0x42A6F9; task-184).
+  The poll samples the time, so a lit LED goes dark at the first poll 300 ms on.
+
+### 6.2 What orb does
+
+- **The window.** Options > MIDI Input... (`crates/orb-ui/src/midi_window.rs`;
+  `docs/ui_spec.md` section 18): **Device** ("Any", the default: every input, also those
+  connected later; "None": MIDI input off, the original's Remote MIDI Control off; then each
+  input by name) and **Channel** (1..16, default 1: the Standard Mapping's channel, the
+  original's preference, section 2). The standalone app only, natively: a plugin's MIDI is the
+  host's, and the web page has none (`docs/web.md` section 6).
+- **Saved at once** in the settings file (`midi_input` = `any`, `none` or `device`,
+  `midi_input_device`, `midi_channel`; `crates/orb-ui/src/settings.rs`) and restored at the
+  start.
+- **The ports** (`crates/orb-player/src/midi_in.rs`): midir (CoreMIDI on macOS, WinMM on
+  Windows, ALSA on Linux). The inputs are listed again once a second: with Any a new input opens
+  and a gone one closes, silently. **A named input that disappears** (or is missing at the start)
+  switches the choice to Any, saved, with the status-line warning "MIDI input: NAME is not
+  available; listening to any input". **An input that cannot be opened** gives "MIDI input: NAME
+  cannot be opened: REASON" and is not tried again until it is unplugged and back or the choice
+  changes. MIDI that cannot start ("MIDI support could not be initialized", e.g. no ALSA
+  sequencer) is a warning too. Warnings are status-line notifications (`App::notify`), never a
+  box, and nothing panics. An error while an input is open: none of the three systems reports
+  one through midir; an input that stops working is seen when it leaves the list.
+- **The path.** Each driver callback (on the driver's thread) queues the message in a lock-free
+  ring of its own (`rtrb`, 1024 messages, dropped when full) and wakes the window (a repaint; the
+  system real-time bytes, MIDI clock, at most every 50 ms). Each frame the UI drains the rings
+  through the Standard Mapping (`StandardMapping::feed`, with the time in microseconds since the
+  input started) and sends the commands through `Link::send`, the panel's own path to the
+  player's command queue. The audio thread sees only the commands: as in the original, MIDI is
+  applied at the UI's time (its idle dispatch, section 1), at the next engine call. The channel
+  is the window's; the keyboard mode is Options > Program Synth / Select Patterns
+  (`App::key_mode`), which notes 64, 95 and 96 set
+  (`docs/standard_midi_mapping.md` section 6); the pattern notes use the bank the panel shows.
+  The view actions go to the panel: the shown bank, the focus, the drum machines' selected
+  instrument. The transport notes (Play, Stop, Record, locate) act, unlike the plugin's, whose
+  transport is the host's. A change of the song (a knob, a switch, a pattern) marks the song
+  modified, as a mouse change. **Program Synth** (task-189, `docs/standard_midi_mapping.md`
+  section 7): the layer takes the panel's focus each frame (`StandardMapping::set_focus`); a
+  303 note presses the panel's button (`Panel::midi_button`: a mouse down, the button shown
+  pressed until the note-off, as a computer key holds it, `App::key_held`), a drum step note
+  toggles the step of the panel's selected instrument (`Panel::toggle_drum_step`: the
+  original's `v = (c == 0)`, no hi-hat clear), note 40 presses the 909's Flam button; their
+  edits go to the engine as the mouse's do and mark the song modified.
+- **The MIDI LED** lights green for 300 ms after any message of an open input (any channel,
+  also one that maps to nothing), as 6.1: `orb_player::midi_in::led_lit` and `Panel::midi_until`
+  (the panel asks for the repaint that turns it off). The classic skin draws 12041's frame 1 from
+  its table's row (`transport.midi_led`, kind `led`, in `classic.tsv` and `classic_1x.tsv`), the
+  modern skin the part `led_transport_on` over its dark LED (the plugin's lit part). One
+  difference: the original's `now > last` leaves the LED dark within the millisecond of the
+  message; orb lights it at once. The plugin's MIDI LED lights for 300 ms too, as the
+  standalone's (`docs/plugin.md`, the editor).
+- **The crate.** midir 0.11 (task-373's choice): the one maintained cross-platform input crate
+  with CoreMIDI, WinMM and ALSA in one API, hot-plug by listing again, no system library beyond
+  the ALSA one cpal already links on Linux, and the `windows` and `alsa` crates' versions the
+  workspace already has. Its WinRT and JACK back ends are not enabled.
+- **Help > Standard MIDI Mapping...** (the user's request in the review, 2026-12-04) shows the
+  mapping with the listening channel, generated from the layer (`crates/orb-ui/src/midi_help.rs`,
+  `docs/ui_spec.md` section 18); the standalone app's only.
+- **Checked by hand** (macOS, 2026-12-04): the task's notes have the commands. The user's
+  check: the window, the device choice and the mapping work with the test source in Select
+  Patterns mode.
+

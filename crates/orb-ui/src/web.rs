@@ -62,6 +62,13 @@ pub fn storage_set(key: &str, value: &str) -> Result<(), String> {
     s.set_item(key, value).map_err(js_text)
 }
 
+/// Removes `key` from the page's `localStorage` (nothing without storage).
+pub fn storage_remove(key: &str) {
+    if let Some(s) = window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.remove_item(key);
+    }
+}
+
 // ---- downloads -------------------------------------------------------------------------------
 
 /// Has the browser download `bytes` as the file `name` (a Blob URL on a link that is clicked).
@@ -296,6 +303,9 @@ fn listen_popstate() {
 thread_local! {
     /// The loading screen is gone: the app is drawn and takes input.
     static LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When the panel was first drawn whole (`Date.now()`, ms): the renderer's start window
+    /// ends [`crate::web_renderer::START_WINDOW_MS`] after it (task-374).
+    static LOADED_AT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
 
 /// Shows `what` on the page's loading screen (`#orb-loading`, which covers the page and takes
@@ -379,6 +389,9 @@ fn focus_canvas() {
 /// keyboard.
 fn loaded() {
     LOADED.set(true);
+    if LOADED_AT.get().is_none() {
+        LOADED_AT.set(Some(js_sys::Date::now()));
+    }
     cover(false);
     focus_canvas();
 }
@@ -562,9 +575,10 @@ pub fn state() -> String {
         }
     });
     format!(
-        "{{{},\"renderer\":{},{},{},{}}}",
+        "{{{},\"renderer\":{},{},{},{},{}}}",
         ctx.unwrap_or_else(|| "\"context\":null".into()),
         renderer,
+        choice_state(),
         textures_state(),
         collection_state(),
         if frame.is_empty() {
@@ -1077,6 +1091,164 @@ thread_local! {
     static PAGE_HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// `?debug-device-lost` destroyed the device: its `Destroyed` reason shows the box.
     static DEBUG_DESTROYED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How the page chose its renderer (task-374).
+    static CHOICE: RefCell<crate::web_renderer::Choice> =
+        const { RefCell::new(crate::web_renderer::Choice::Auto) };
+    /// The renderer is WebGPU (wgpu's `BrowserWebGpu` adapter): a failure can fall back.
+    static WEBGPU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The automatic fallback is on (off under `?debug-gpu-error` and `?debug-device-lost`,
+    /// which test their boxes).
+    static AUTO_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// The page is switching to WebGL2 ([`use_webgl`]): no other box, no second switch.
+    static FALLING_BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The WebGPU surface reported `Lost` so far ([`surface_status`]).
+    static SURFACE_LOST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "app")]
+/// The `Lost` surface statuses in the start window that make the page fall back (one may be
+/// passing; eframe makes a new surface after each).
+const SURFACE_LOST_FALLBACK: u32 = 3;
+
+#[cfg(feature = "app")]
+/// Switches the page to WebGL2 (task-374, docs/web.md section 7.7): the choice remembered for
+/// this browser under [`crate::web_renderer::RENDERER_KEY`] (a blocked storage only logs), and
+/// the page loaded again with `webgl=fallback` in its query, so it draws with WebGL2 whether the
+/// browser kept the choice or not; a WebGL2 page never falls back, so this cannot loop. Once
+/// per page; nothing on a WebGL2-only page.
+fn use_webgl(reason: &str) {
+    if FALLING_BACK.get() || CHOICE.with_borrow(|c| c.webgl_only()) {
+        return;
+    }
+    FALLING_BACK.set(true);
+    let value = crate::web_renderer::remembered_text(reason);
+    let kept = match storage_set(crate::web_renderer::RENDERER_KEY, &value) {
+        Ok(()) if storage_get(crate::web_renderer::RENDERER_KEY).as_deref() == Some(&value) => {
+            "remembered for this browser".to_string()
+        }
+        Ok(()) => "not remembered: the browser did not keep it".to_string(),
+        Err(e) => format!("not remembered: {e}"),
+    };
+    web_sys::console::warn_1(
+        &format!(
+            "OpenRB-338: switching to WebGL2 ({kept}): {}",
+            reason.trim_end()
+        )
+        .into(),
+    );
+    let Some(w) = window() else {
+        return;
+    };
+    let href = w.location().href().unwrap_or_default();
+    if let Err(e) = w
+        .location()
+        .replace(&crate::web_renderer::fallback_url(&href))
+    {
+        web_sys::console::error_1(
+            &format!("OpenRB-338: cannot load the page again: {}", js_text(e)).into(),
+        );
+    }
+}
+
+#[cfg(feature = "app")]
+/// A WebGPU failure (`reason`, its text): in the start window, with the automatic fallback on,
+/// the page switches to WebGL2 ([`use_webgl`]) and says so in its error box; true when the
+/// failure needs no box of its own (also while the page is switching already).
+fn renderer_failure(reason: &str) -> bool {
+    if FALLING_BACK.get() {
+        return true;
+    }
+    if !WEBGPU.get()
+        || !AUTO_FALLBACK.get()
+        || CHOICE.with_borrow(|c| c.webgl_only())
+        || !crate::web_renderer::in_start_window(LOADED_AT.get(), js_sys::Date::now())
+    {
+        return false;
+    }
+    show_switching_box(reason);
+    use_webgl(reason);
+    true
+}
+
+#[cfg(feature = "app")]
+/// The error box's note while the page loads again with WebGL2, without its buttons.
+fn show_switching_box(reason: &str) {
+    if let Some(l) = document().and_then(|d| d.get_element_by_id("orb-loading")) {
+        l.remove();
+    }
+    show_error_box(&crate::web_renderer::switching_text(reason));
+    if let Some(d) = document() {
+        for id in ["orb-error-webgl", "orb-error-reload"] {
+            if let Some(b) = d.get_element_by_id(id) {
+                let _ = b.set_attribute("hidden", "");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "app")]
+/// Shows the renderer's error box (a wgpu error, a lost device) with its "Try compatibility
+/// mode (WebGL)" button when the renderer is WebGPU (task-374); `reason` is the failure's text.
+fn show_renderer_box(text: &str, reason: &str) {
+    show_error_box(text);
+    let Some(b) = document().and_then(|d| d.get_element_by_id("orb-error-webgl")) else {
+        return;
+    };
+    if !WEBGPU.get() || CHOICE.with_borrow(|c| c.webgl_only()) {
+        return;
+    }
+    let _ = b.remove_attribute("hidden");
+    if let Some(b) = b.dyn_ref::<web_sys::HtmlElement>() {
+        let reason = reason.to_string();
+        let f = Closure::<dyn Fn()>::new(move || {
+            use_webgl(&format!("The error box's button, after: {reason}"))
+        });
+        b.set_onclick(Some(f.as_ref().unchecked_ref()));
+        f.forget();
+    }
+}
+
+#[cfg(feature = "app")]
+/// eframe's surface status hook (wrapping egui-wgpu's): `Lost` statuses of a WebGPU surface (its
+/// `configure` threw or `getCurrentTexture` failed) in the start window fall back to WebGL2.
+fn surface_status(status: &eframe::wgpu::CurrentSurfaceTexture) {
+    if !matches!(status, eframe::wgpu::CurrentSurfaceTexture::Lost)
+        || !WEBGPU.get()
+        || PAGE_HIDDEN.get()
+    {
+        return;
+    }
+    let n = SURFACE_LOST.get() + 1;
+    SURFACE_LOST.set(n);
+    web_sys::console::warn_1(&format!("OpenRB-338: the WebGPU surface was lost ({n})").into());
+    if n >= SURFACE_LOST_FALLBACK {
+        renderer_failure(
+            "The WebGPU surface was lost again and again (its configure or getCurrentTexture \
+             failed; the console has the browser's error).",
+        );
+    }
+}
+
+#[cfg(feature = "app")]
+/// `state`'s `rendererChoice` (`auto`, `webgl` or `fallback`) and `fallbackReason` (the
+/// fallback's reason, or null).
+fn choice_state() -> String {
+    CHOICE.with_borrow(|c| {
+        let reason = match c {
+            // (an empty reason, the storage did not keep it: null)
+            crate::web_renderer::Choice::Fallback(r) if !r.is_empty() => {
+                js_sys::JSON::stringify(&r.into())
+                    .ok()
+                    .and_then(|j| j.as_string())
+                    .unwrap_or_else(|| "null".into())
+            }
+            _ => "null".into(),
+        };
+        format!(
+            "\"rendererChoice\":\"{}\",\"fallbackReason\":{reason}",
+            c.name()
+        )
+    })
 }
 
 #[cfg(feature = "app")]
@@ -1095,12 +1267,16 @@ fn uncaptured_error(error: &str) {
     if n == GPU_ERRORS_LOGGED {
         web_sys::console::error_1(&"OpenRB-338: further wgpu errors are not logged".into());
     }
+    // in the start window WebGPU falls back to WebGL2 (task-374)
+    if renderer_failure(error) {
+        return;
+    }
     // (after a lost device its box stays: the loss says more than what follows from it)
     if n == 1 && !DEVICE_LOST.get() {
         if let Some(l) = document().and_then(|d| d.get_element_by_id("orb-loading")) {
             l.remove();
         }
-        show_error_box(&crate::web_renderer::uncaptured_error(error));
+        show_renderer_box(&crate::web_renderer::uncaptured_error(error), error);
     }
 }
 
@@ -1120,10 +1296,19 @@ fn device_lost(reason: eframe::wgpu::DeviceLostReason, message: &str) {
         return;
     }
     DEVICE_LOST.set(true);
+    // in the start window WebGPU falls back to WebGL2 (task-374)
+    if renderer_failure(&format!(
+        "The WebGPU device was lost ({reason:?}): {message}"
+    )) {
+        return;
+    }
     if let Some(l) = document().and_then(|d| d.get_element_by_id("orb-loading")) {
         l.remove();
     }
-    show_error_box(&crate::web_renderer::device_lost(message));
+    show_renderer_box(
+        &crate::web_renderer::device_lost(message),
+        &format!("The WebGPU device was lost ({reason:?}): {message}"),
+    );
 }
 
 #[cfg(feature = "app")]
@@ -1211,7 +1396,8 @@ fn textures_state() -> String {
 /// (relative to the page, so any sub-path works). The page's query `?debug-panic` panics in the
 /// first frame on purpose (the error box's test, as the native `--debug-panic-window`);
 /// `?debug-gpu-error` makes an uncaptured wgpu error and `?debug-device-lost` destroys the WebGPU
-/// device (task-362, task-363).
+/// device (task-362, task-363); `?debug-webgpu-fail[=error|lost|start]` makes WebGPU fail at the
+/// start, the WebGL2 fallback's test, and `?webgpu` clears its remembered choice (task-374).
 #[cfg(feature = "app")]
 pub async fn start(canvas: web_sys::HtmlCanvasElement, worklet_url: &str) -> Result<(), JsValue> {
     use std::sync::Arc;
@@ -1292,12 +1478,41 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, worklet_url: &str) -> Res
         orb_player::remote::Player::new(tables.clone(), samples.clone(), Box::new(out.transport()));
     OUTPUT.with_borrow_mut(|o| *o = Some(out));
     let link = crate::link::Link::with_port(Box::new(WebPort(player)), tables, samples.clone());
-    // WebGPU, else WebGL2 (egui-wgpu's default, `web_renderer`); `?webgl`: WebGL2 only
+    // WebGPU, else WebGL2 (egui-wgpu's default, `web_renderer`); `?webgl` or the fallback's
+    // choice: WebGL2 only; `?webgpu` clears the fallback's choice (task-374)
+    if crate::web_renderer::webgpu_param(&search) {
+        storage_remove(crate::web_renderer::RENDERER_KEY);
+    }
+    let choice = crate::web_renderer::choice(
+        &search,
+        storage_get(crate::web_renderer::RENDERER_KEY).as_deref(),
+    );
+    web_sys::console::log_1(
+        &format!(
+            "OpenRB-338: renderer choice: {}{}",
+            choice.name(),
+            match &choice {
+                crate::web_renderer::Choice::Fallback(r) => format!(" ({r})"),
+                _ => String::new(),
+            }
+        )
+        .into(),
+    );
+    let webgl_only = choice.webgl_only();
+    CHOICE.with_borrow_mut(|c| *c = choice);
+    AUTO_FALLBACK.set(!debug_gpu_error && !debug_device_lost);
+    let debug_fail = crate::web_renderer::debug_fail_param(&search);
     let mut options = eframe::WebOptions::default();
     let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-    if crate::web_renderer::webgl_param(&search) {
+    if webgl_only {
         setup.instance_descriptor.backends = eframe::wgpu::Backends::GL;
     }
+    // a lost WebGPU surface in the start window falls back too (`surface_status`)
+    let egui_status = options.wgpu_options.on_surface_status.clone();
+    options.wgpu_options.on_surface_status = Arc::new(move |s| {
+        surface_status(s);
+        egui_status(s)
+    });
     // egui-wgpu's device, but its texture limit no more than the adapter's (egui-wgpu asks for
     // 8192 whatever the adapter has) and `?max-texture=N`'s (task-362)
     let egui_device = setup.device_descriptor.clone();
@@ -1306,10 +1521,19 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, worklet_url: &str) -> Res
         let mut d = egui_device(adapter);
         d.required_limits.max_texture_dimension_2d =
             crate::web_renderer::texture_limit(adapter.limits().max_texture_dimension_2d, &query);
+        // the adapter wgpu chose: WebGPU, or WebGL2 when WebGPU has no adapter; a start error
+        // after it falls back only for WebGPU (task-374)
+        let webgpu = adapter.get_info().backend == eframe::wgpu::Backend::BrowserWebGpu;
+        WEBGPU.set(webgpu);
+        // `?debug-webgpu-fail=start`: more than the WebGPU adapter has, so the start fails
+        if debug_fail == Some(crate::web_renderer::DebugFail::Start) && webgpu {
+            d.required_limits.max_texture_dimension_2d =
+                adapter.limits().max_texture_dimension_2d.saturating_add(1);
+        }
         d
     });
     options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
-    runner
+    let started = runner
         .start(
             canvas,
             options,
@@ -1329,47 +1553,28 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, worklet_url: &str) -> Res
                         .on_uncaptured_error(Arc::new(|e| uncaptured_error(&e.to_string())));
                     // a lost WebGPU device: the error box (task-363); WebGL2's lost context
                     // has index.html's `webglcontextlost` handler
-                    if i.backend == eframe::wgpu::Backend::BrowserWebGpu {
+                    let webgpu = i.backend == eframe::wgpu::Backend::BrowserWebGpu;
+                    WEBGPU.set(webgpu);
+                    if webgpu {
                         listen_pagehide();
                         rs.device
                             .set_device_lost_callback(|r, m| device_lost(r, &m));
                         // `?debug-device-lost`: the device destroyed by a fixed 3 s timer set
-                        // with the callback, whether a frame was drawn or not (its test)
+                        // with the callback, whether a frame was drawn or not (its test);
+                        // `?debug-webgpu-fail=lost` after 1 s, the fallback's test (task-374)
                         if debug_device_lost {
-                            let device = rs.device.clone();
-                            let destroy = Closure::once_into_js(move || {
-                                web_sys::console::warn_1(
-                                    &"OpenRB-338: ?debug-device-lost: destroying the device".into(),
-                                );
-                                DEBUG_DESTROYED.set(true);
-                                device.destroy();
-                            });
-                            if let Some(w) = window() {
-                                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(
-                                    destroy.unchecked_ref(),
-                                    3000,
-                                );
-                            }
+                            destroy_later(&rs.device, 3000, "?debug-device-lost");
+                        } else if debug_fail == Some(crate::web_renderer::DebugFail::Lost) {
+                            destroy_later(&rs.device, 1000, "?debug-webgpu-fail=lost");
                         }
                     }
                     // `?debug-gpu-error`: a texture over the limit, a validation error on
-                    // purpose (the handler's test, as `?debug-panic` the panic hook's)
+                    // purpose (the handler's test, as `?debug-panic` the panic hook's);
+                    // `?debug-webgpu-fail` the same on WebGPU only, the fallback's test
                     if debug_gpu_error {
-                        let side = limit.saturating_add(1);
-                        let _ = rs.device.create_texture(&eframe::wgpu::TextureDescriptor {
-                            label: Some("?debug-gpu-error"),
-                            size: eframe::wgpu::Extent3d {
-                                width: side,
-                                height: 1,
-                                depth_or_array_layers: 1,
-                            },
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: eframe::wgpu::TextureDimension::D2,
-                            format: eframe::wgpu::TextureFormat::Rgba8Unorm,
-                            usage: eframe::wgpu::TextureUsages::TEXTURE_BINDING,
-                            view_formats: &[],
-                        });
+                        over_limit_texture(&rs.device, limit, "?debug-gpu-error");
+                    } else if webgpu && debug_fail == Some(crate::web_renderer::DebugFail::Error) {
+                        over_limit_texture(&rs.device, limit, "?debug-webgpu-fail");
                     }
                 }
                 // always dark (task-127), as natively
@@ -1391,10 +1596,58 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, worklet_url: &str) -> Res
                 Ok(Box::new(app))
             }),
         )
-        .await
-        .map_err(|e| JsValue::from_str(&crate::web_renderer::start_error(&js_text(e))))?;
+        .await;
+    if let Err(e) = started {
+        let e = js_text(e);
+        // eframe could not start on a WebGPU adapter (its device, its surface): WebGL2
+        // (task-374); the page's start error box when the adapter was WebGL2's (WebGPU had
+        // none), when none was found, or once WebGL2 fails too
+        if crate::web_renderer::start_falls_back(webgl_only, WEBGPU.get(), AUTO_FALLBACK.get()) {
+            let reason = format!("The renderer did not start: {e}");
+            show_switching_box(&reason);
+            use_webgl(&reason);
+            return Ok(());
+        }
+        return Err(JsValue::from_str(&crate::web_renderer::start_error(&e)));
+    }
     RUNNER.with_borrow_mut(|r| *r = Some(runner));
     Ok(())
+}
+
+#[cfg(feature = "app")]
+/// Destroys `device` after `ms` (the debug switches' lost device: its `Destroyed` reason then
+/// shows the box or falls back).
+fn destroy_later(device: &eframe::wgpu::Device, ms: i32, switch: &'static str) {
+    let device = device.clone();
+    let destroy = Closure::once_into_js(move || {
+        web_sys::console::warn_1(&format!("OpenRB-338: {switch}: destroying the device").into());
+        DEBUG_DESTROYED.set(true);
+        device.destroy();
+    });
+    if let Some(w) = window() {
+        let _ =
+            w.set_timeout_with_callback_and_timeout_and_arguments_0(destroy.unchecked_ref(), ms);
+    }
+}
+
+#[cfg(feature = "app")]
+/// Makes a texture one pixel over the device's `limit`, a validation error on purpose (the
+/// debug switches' uncaptured error).
+fn over_limit_texture(device: &eframe::wgpu::Device, limit: u32, switch: &'static str) {
+    let _ = device.create_texture(&eframe::wgpu::TextureDescriptor {
+        label: Some(switch),
+        size: eframe::wgpu::Extent3d {
+            width: limit.saturating_add(1),
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: eframe::wgpu::TextureDimension::D2,
+        format: eframe::wgpu::TextureFormat::Rgba8Unorm,
+        usage: eframe::wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
 }
 
 // ---- the app's side --------------------------------------------------------------------------

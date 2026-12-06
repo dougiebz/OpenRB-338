@@ -401,6 +401,13 @@ dispatching `visibilitychange`).
 - The settings in localStorage and the WAV/FLAC export on the main thread (task-170) need
   nothing of this path: the export renders with its own engine (`orb_engine::frame::export`).
 - `follow_frames` is not enough on the web (the message delay varies); use `unapplied()`.
+- **No MIDI input on the web page** (task-373): Options > MIDI Input... and Help > Standard MIDI
+  Mapping... are the native standalone app's only (`docs/midi.md` section 6). Web MIDI is not trivial here: the browser
+  asks the user for the permission (`navigator.requestMIDIAccess`, asynchronous, and Firefox
+  needs a site permission add-on), it is not in Safari, and the port list changes by events
+  rather than by listing; midir's `webmidi` back end would also add `js-sys`/`web-sys`
+  features to the pinned web set. `orb_player::midi_in` builds on wasm32 (the choice type the
+  settings use) without midir, which is a native dependency only.
 
 ## 7. The page (task-172)
 
@@ -643,17 +650,26 @@ the page draws with WebGL2. So a browser with `navigator.gpu` but no adapter fal
 itself; the page needs no check of its own.
 
 - **`?webgl`** in the page's URL asks wgpu for its GL backend only (WebGL2), on a browser
-  that has WebGPU (`web_renderer::webgl_param`).
+  that has WebGPU (`web_renderer::webgl_param`). The WebGL2 fallback below chooses it by
+  itself when WebGPU fails at the start, and `?webgpu` undoes that choice.
 - **The renderer in use** is logged at the start (`OpenRB-338: renderer: wgpu BACKEND TYPE
   NAME`) and is `renderer` in `window.orbState()`: `BrowserWebGpu Other ` (Brave gives
-  WebGPU no adapter name) or `Gl Other Brave`.
+  WebGPU no adapter name) or `Gl Other Brave`. How it was chosen is logged as `OpenRB-338:
+  renderer choice: auto|webgl|fallback (REASON)` and is `rendererChoice` (`auto`: WebGPU,
+  else WebGL2; `webgl`: `?webgl`; `fallback`: the fallback's) and `fallbackReason` (the
+  failure that made the fallback choose WebGL2; null when not `fallback`, or when the reason
+  is not known because the browser did not keep the choice) in `window.orbState()` (task-374).
 - **No renderer at all** (neither WebGPU nor WebGL2: hardware acceleration off, WebGL
   disabled) fails eframe's start; when eframe's error is wgpu's "Failed to create surface for
   any enabled backend" (no context for the canvas) or "No suitable graphics adapter found"
   (no adapter), the page's error box says "this browser cannot draw the panel: it gives the
   page neither WebGPU nor WebGL2 (is hardware acceleration off?)" with eframe's error under
   it; any other start error shows as "the page could not start its renderer: ERROR"
-  (`web_renderer::start_error`). Never a blank page.
+  (`web_renderer::start_error`). Never a blank page. The WebGL2 fallback below does not act
+  on these: it follows a start error only when wgpu chose a WebGPU adapter. A browser with
+  `navigator.gpu` but no WebGPU adapter starts on WebGL2 (egui-wgpu drops WebGPU), so when
+  that start fails too, or no adapter is found at all, the page shows this box, with no
+  reload (task-374).
 - **The texture limit (task-362).** egui-wgpu 0.37 asks every device for
   `max_texture_dimension_2d` 8192 (`WgpuSetupCreateNew::without_display_handle`, src/setup.rs,
   over `downlevel_webgl2_defaults()` for GL and `Limits::default()` for WebGPU), whatever the
@@ -716,6 +732,89 @@ itself; the page needs no check of its own.
     callback's test (as `?debug-gpu-error` is the error handler's); inert unless given.
   - Not checked: a real GPU process crash (`brave://gpucrash` would restart the GPU process of
     the user's whole browser), so the `Unknown` reason and its message are not seen yet.
+- **The WebGL2 fallback (task-374).** egui-wgpu falls back to WebGL2 only when WebGPU has no
+  adapter (above); a WebGPU that has an adapter but fails afterwards was not retried. A web-app
+  user (2026-12-04, device not known) got the error box "Vulkan Error (format not supported)
+  RGBA8Unorm". Now a WebGPU failure in the start window makes the page switch to WebGL2 by
+  itself (`web::renderer_failure`, `web::use_webgl`):
+  - **What counts** (only while the renderer is WebGPU, `BrowserWebGpu`): eframe's start error
+    when the choice is `auto` and wgpu chose a WebGPU adapter (its device or its surface
+    failed; the device descriptor callback notes the adapter's backend, `WEBGPU`, and
+    `web_renderer::start_falls_back` decides); a wgpu error no error scope caught; a lost device; the surface's `Lost`
+    status three times (eframe's `on_surface_status`, wrapped by `web::surface_status`: wgpu
+    30 reports `Lost` when the canvas's `configure` threw or `getCurrentTexture` failed,
+    `src/backend/webgpu.rs`; one may be passing, eframe makes a new surface after each).
+  - **The start window**: from the start until 10 s after the panel is first drawn whole (the
+    loading screen gone; `web_renderer::START_WINDOW_MS`, `in_start_window`). A failure after
+    it shows its error box as before, now with a **Try compatibility mode (WebGL)** button
+    (`#orb-error-webgl` in index.html, shown by `web::show_renderer_box` on WebGPU only) that
+    does the same switch.
+  - **The switch**: the error box says "WebGPU failed while the page started, so the page
+    switches to compatibility mode (WebGL) and reloads ..." with the reason (no buttons), the
+    choice is kept in `localStorage` under `/OpenRB-338/renderer` (`webgl`, a new line, the
+    reason; `web::storage_set`, so a blocked storage only logs "not remembered: ..."), and the
+    page loads its address again with `webgl=fallback` added to the query
+    (`web_renderer::fallback_url`, `location.replace`, which drops `webgl`, `webgpu` and
+    `debug-webgpu-fail`). The console has `OpenRB-338: switching to WebGL2 (remembered for
+    this browser | not remembered: ...): REASON`.
+  - **No reload loop**: the new page draws with wgpu's GL backend only, from its query
+    whatever the storage kept, and a WebGL2-only page never falls back (`Choice::webgl_only`);
+    so if WebGL2 fails too, the existing error boxes show. Later visits read the remembered
+    choice and start with WebGL2 (`rendererChoice: fallback`). The app's own address changes
+    (song links) drop `webgl=fallback`; with a blocked storage a later visit tries WebGPU
+    again and, failing, falls back again: one reload per visit, never a loop.
+  - **The way back**: `?webgpu` clears the remembered choice (WebGPU, else WebGL2, and the
+    fallback armed again); `?webgl` forces WebGL2 as before (`rendererChoice: webgl`).
+  - **Not under the boxes' own tests**: `?debug-gpu-error` and `?debug-device-lost` turn the
+    automatic fallback off for their page, so they still show their boxes (with the button on
+    WebGPU).
+  - **`?debug-webgpu-fail[=error|lost|start]`** simulates the failure, on WebGPU only (inert
+    on WebGL2, so the reloaded page works): `error` (or bare) makes the over-limit texture of
+    `?debug-gpu-error`, `lost` destroys the device 1 s after it is made, `start` asks the
+    device for one more than the adapter's `max_texture_dimension_2d`, so `requestDevice`
+    fails and eframe's start fails. The fallback's reload drops the switch.
+  - **What is known about "RGBA8Unorm"** (no device to try yet):
+    - [C] the canvas surface is `Rgba8Unorm` or `Bgra8Unorm`: wgpu 30.0.1's WebGPU surface
+      lists `Rgba8Unorm`, `Bgra8Unorm` (and `Rgba16Float` where the browser configures it)
+      with `navigator.gpu.getPreferredCanvasFormat()` first (`WebSurface::get_capabilities`),
+      and egui-wgpu 0.37's `preferred_framebuffer_format` takes the first of `Rgba8Unorm` or
+      `Bgra8Unorm`; eframe 0.37 configures the canvas with it and `view_formats` of the same
+      format (`web_painter_wgpu.rs`). [G] On Android the preferred format is `rgba8unorm`
+      (from a web search: Brandon Jones, Google, Vulkanised 2024, "WebGPU on Android":
+      Android canvases go through an `AHardwareBuffer`, which has RGBA8 and no BGRA8; not
+      checked on a device).
+    - [C] egui-wgpu's textures (the font atlas, the panel's parts) are `Rgba8Unorm` with
+      `TEXTURE_BINDING | COPY_DST` (`renderer.rs`); the page makes no texture of its own
+      (`?debug-*` aside) and uses no storage textures.
+    - [G] the spelling `RGBA8Unorm` is Dawn's (Chrome's WebGPU) name of the format, not
+      wgpu's (`Rgba8Unorm`), and "Vulkan Error" names Dawn's Vulkan backend: Chrome on
+      Android, whose driver refused an RGBA8 image (`VK_ERROR_FORMAT_NOT_SUPPORTED`), most
+      likely the canvas's (on Android the canvas goes through an `AHardwareBuffer`, which has
+      RGBA8 but no BGRA8, so `Bgra8Unorm` would not help) or egui's `Rgba8Unorm` texture.
+    - [G] asking another format is not a fix: the WebGPU spec guarantees only `rgba8unorm`
+      and `bgra8unorm` canvases (and `rgba16float`, which egui-wgpu does not pick), and on
+      Android `bgra8unorm` has no `AHardwareBuffer` format (the same web search; not tried).
+      The fallback is the fix.
+  - **Checked in Brave via the extension** (it reports itself as Chrome 157; macOS,
+    2026-12-04; `window.orbState()` read after each load):
+    - `?webgpu`: `BrowserWebGpu`, `rendererChoice` `auto`, the key absent, no box.
+    - `?debug-webgpu-fail`: the page loaded again (a `navigate`, once) as `?webgl=fallback`,
+      `Gl Other Brave`, `fallback`, `fallbackReason` Dawn's "Texture size ([Extent3D
+      width:8193, ...]) exceeded maximum texture size ...", the key kept, no box; the plain
+      address then started with WebGL2 and `fallback` from the key alone.
+    - `?webgpu&debug-webgpu-fail=lost`: fallback with "The WebGPU device was lost
+      (Destroyed): Device was destroyed."; `=start`: fallback with "The renderer did not
+      start: ... Failed to execute 'requestDevice' on 'GPUAdapter': Required limit (16385) is
+      greater than the supported limit ...".
+    - With the choice remembered, `?debug-gpu-error` (WebGL2 failing too): its box, without
+      the button, no reload. `?webgpu&debug-gpu-error` and `?webgpu&debug-device-lost`: their
+      boxes with the button; the button loaded the page with WebGL2 (`fallbackReason` "The
+      error box's button, after: ...").
+    - A copy of the page whose `localStorage` getter throws `SecurityError` (blocked storage),
+      with `?debug-webgpu-fail`: it started, fell back once to `?webgl=fallback`, drew the
+      panel with WebGL2 (`fallbackReason` then empty; null since review round 1), no loop.
+    - `?webgl`: `Gl Other Brave`, `rendererChoice` `webgl`; `?webgpu` then cleared the key.
+    - Not seen: a real WebGPU failure (no such device here) and a `Lost` surface.
 
 **The Android Emulator report (2026-12-02).** The user's first Android test (Android Emulator,
 Medium Phone API 37, arm64, Chrome 145) showed a dark empty page after the loading screen, and

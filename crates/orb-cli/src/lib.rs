@@ -6,6 +6,8 @@ pub mod cd;
 pub mod encode;
 pub mod fs;
 pub mod info;
+#[cfg(feature = "cli")]
+pub mod mod1x;
 pub mod mods;
 pub mod recrypt;
 pub mod render;

@@ -61,6 +61,13 @@ pub trait Port: Send {
     }
     /// Drops what the callback let go of.
     fn collect_garbage(&mut self);
+    /// Sends `c`, a whole pattern ([`Command::Pattern`]), for the engine to play without the
+    /// song keeping it: the 303 pattern editor's randomizer overlay (task-379). A port that
+    /// keeps the song's patterns itself (the plugin's state) leaves them as they are; elsewhere
+    /// the link's mirror is the song, and this is [`Port::send`].
+    fn send_unsaved(&mut self, c: Command) -> Result<(), Command> {
+        self.send(c)
+    }
     /// Builds a song's engine on the player's process globals.
     fn build(
         &self,
@@ -500,6 +507,13 @@ pub struct Link {
     /// The player generation of a started waiting song that did not become the open song
     /// ([`Link::refuse_next`]): its tracks are never taken as the open song's.
     refused: Option<u32>,
+    /// The revision of the patterns as the engine holds them (task-379): a new value from a
+    /// process-wide counter whenever a pattern may have changed in the engine by another way
+    /// than [`Link::send_unsaved_pattern`] (a write of the mirror, a step or header edit of the
+    /// panel, a song loaded or shown), so a copy sent before is known to be gone.
+    pattern_rev: u64,
+    /// The player generation [`Link::sync`] saw last.
+    seen_generation: Option<u32>,
     /// The ids of the waiting songs the page dropped ([`Link::clear_next`]) before the snapshots
     /// showed it started: the drop may reach the player after the start (then it is a no-op), so
     /// a later `next_started` of such an id is refused as well ([`Link::refresh_tracks`]). Ids are
@@ -513,6 +527,14 @@ struct NextSong {
     id: u32,
     kit: Option<Arc<SampleSet>>,
     loaded: [Vec<TrackEvent>; 9],
+}
+
+/// A new value of [`Link::pattern_rev`], never given before in the process (so the links of
+/// two songs never share one).
+fn next_rev() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static REV: AtomicU64 = AtomicU64::new(1);
+    REV.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Pattern `pattern` of row `row` was written by [`Link::set_pattern_unplayed`] when the engine
@@ -606,6 +628,8 @@ impl Link {
             next: None,
             refused: None,
             dropped: Vec::new(),
+            pattern_rev: next_rev(),
+            seen_generation: None,
         }
     }
 
@@ -625,6 +649,7 @@ impl Link {
         self.forward(panel);
         self.kit = samples;
         self.patterns = patterns;
+        self.pattern_rev = next_rev();
         self.shown = [None; 4];
         self.deferred = None;
         self.saved = None;
@@ -766,6 +791,43 @@ impl Link {
         true
     }
 
+    /// Sends `bytes`, a whole pattern of row `row`, into the engine's pattern `p` (0..=31) for
+    /// it to play, leaving the mirror (the song) as it is ([`Port::send_unsaved`]): the 303
+    /// pattern editor's randomizer overlay and its restoring (task-379). The backlog goes
+    /// first; false, and nothing sent, while commands wait in it (a full queue) or the pattern
+    /// waits as [`Link::set_pattern_unplayed`]'s, so the caller tries again later and the
+    /// engine never takes an older copy after this one.
+    pub fn send_unsaved_pattern(&mut self, row: usize, p: u8, bytes: &[u8]) -> bool {
+        self.flush();
+        if !self.backlog.is_empty()
+            || self
+                .deferred
+                .is_some_and(|d| (d.row, d.pattern) == (row, p))
+        {
+            return false;
+        }
+        let d = ROW_DEVICES[row];
+        let mut data = vec![p];
+        data.extend(bytes);
+        let m = Msg::Device {
+            dev: d.id(),
+            sub: header_sub(d) + 2,
+            data,
+        };
+        let Some(c) = Self::command(&m) else {
+            return false;
+        };
+        // no new `mark`: a pattern carries none of the values the panel takes from the engine,
+        // so a slider's drag does not hold the panel's following back
+        self.player.send_unsaved(c).is_ok()
+    }
+
+    /// The revision of the engine's patterns (see the field): it changes whenever a pattern
+    /// may have changed in the engine by another way than [`Link::send_unsaved_pattern`].
+    pub fn pattern_rev(&self) -> u64 {
+        self.pattern_rev
+    }
+
     /// The panel's pending events go first, then `bytes` into the mirror's pattern `p` of row
     /// `row`, and the panel shows it; false when it held `bytes` already.
     fn write_mirror(&mut self, row: usize, p: u8, bytes: &[u8], panel: &mut Panel) -> bool {
@@ -775,6 +837,7 @@ impl Link {
         }
         let (_, plen, _) = layout(row);
         self.patterns[row][plen * p as usize..][..plen].copy_from_slice(bytes);
+        self.pattern_rev = next_rev();
         // the row's lengths, shuffle flags and steps are filled again
         self.shown[row] = None;
         self.fill_views(panel);
@@ -855,6 +918,7 @@ impl Link {
         }
         self.shown = [None; 4];
         self.deferred = None;
+        self.pattern_rev = next_rev();
         for (id, &(d, c)) in &self.controls {
             panel.adopt(id, payloads[d as usize][c as usize] as i32);
         }
@@ -1020,6 +1084,7 @@ impl Link {
     ) {
         // what the panel did before is sent first (the panel is replaced after)
         self.forward(panel);
+        self.pattern_rev = next_rev();
         self.kit = samples;
         self.loaded = std::array::from_fn(|t| engine.frame.seq.events(t).to_vec());
         self.loaded_at = None;
@@ -1156,6 +1221,7 @@ impl Link {
                 let (_, plen, slen) = layout(*synth);
                 self.patterns[*synth]
                     [plen * *pattern as usize + 2 + slen * step + *field as usize] = *value;
+                self.pattern_rev = next_rev();
                 vec![dev(
                     ROW_DEVICES[*synth],
                     header_sub(ROW_DEVICES[*synth]) + 3,
@@ -1167,6 +1233,7 @@ impl Link {
                 let at = plen * *pattern as usize;
                 let bytes = emptied_pattern(*synth, &self.patterns[*synth][at..at + plen]);
                 self.patterns[*synth][at..at + plen].copy_from_slice(&bytes);
+                self.pattern_rev = next_rev();
                 let mut data = vec![*pattern];
                 data.extend(bytes);
                 vec![dev(
@@ -1182,6 +1249,7 @@ impl Link {
         let p = self.row_pattern[row];
         let (_, plen, slen) = layout(row);
         self.patterns[row][plen * p as usize + 2 + slen * step + inst] = value;
+        self.pattern_rev = next_rev();
         let d = ROW_DEVICES[row];
         vec![Msg::Device {
             dev: d.id(),
@@ -1241,6 +1309,7 @@ impl Link {
             let p = self.row_pattern[r];
             let (_, plen, _) = layout(r);
             self.patterns[r][plen * p as usize + field as usize] = value as u8;
+            self.pattern_rev = next_rev();
             let d = ROW_DEVICES[r];
             return vec![Msg::Device {
                 dev: d.id(),
@@ -1553,6 +1622,12 @@ impl Link {
             self.flush_marked();
         }
         self.player.collect_garbage();
+        // a song the player made current by itself (a waiting song started, a plugin's engine
+        // rebuilt) holds its own patterns
+        let g = self.player.snapshot().generation;
+        if self.seen_generation.replace(g).is_some_and(|s| s != g) {
+            self.pattern_rev = next_rev();
+        }
         self.follow(panel);
     }
 }

@@ -34,7 +34,8 @@ use crate::model::Panel;
 /// What a skin gives the controller: everything in the skin's units.
 #[derive(Clone, Debug, Default)]
 pub struct Layout {
-    /// The panel's size (its aspect is the original's, 624:510).
+    /// The panel's size (its aspect is the original's, 624:510; ReBirth 1.x's classic panel is
+    /// 624:395, task-368).
     pub size: Vec2,
     /// The controls, in the order they take input and are drawn.
     pub controls: Vec<Ctl>,

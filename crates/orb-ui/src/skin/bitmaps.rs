@@ -47,6 +47,9 @@ pub struct Bitmaps {
     /// Why the kit's own set could not be used (its sizes are no whole scale, or the file is
     /// no recrypted mod): the built-in set is drawn instead.
     pub error: Option<String>,
+    /// The mod's INFO name (None: the built-in kit, or a file that is no recrypted mod): a
+    /// name with the prefix `(1.x)` is a ReBirth 1.x mod (task-368).
+    pub name: Option<String>,
 }
 
 /// Decodes a JPEG within [`MAX_SIDE`]; `Err` says why not.
@@ -137,6 +140,7 @@ impl Bitmaps {
                 scale: 1,
                 fallbacks,
                 error: None,
+                name: None,
             }
         })
     }
@@ -177,6 +181,7 @@ impl Bitmaps {
             scale: n,
             fallbacks: missing,
             error: None,
+            name: None,
         }
     }
 
@@ -218,10 +223,14 @@ impl Bitmaps {
                             .ok_or_else(|| "not recrypted".to_string())
                     });
                 match opened {
-                    Ok((r, t)) => Self::from_files(|name| {
-                        r.find(name)?;
-                        r.file_by_name(name, &t).ok()
-                    }),
+                    Ok((r, t)) => {
+                        let mut b = Self::from_files(|name| {
+                            r.find(name)?;
+                            r.file_by_name(name, &t).ok()
+                        });
+                        b.name = r.info().map(|i| i.name.clone());
+                        b
+                    }
                     Err(e) => Self::builtin_for(e),
                 }
             }
@@ -255,6 +264,10 @@ pub struct Op {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    /// ReBirth 1.x's sequence views (task-368, docs/ui_spec.md section 27.5): the frame's cell
+    /// is the control's, `w + 1` across or `h + 16` down, and the frame is drawn `w` x `h`,
+    /// whatever the bitmap's size.
+    pub fixed: bool,
 }
 
 impl Op {
@@ -271,6 +284,7 @@ impl Op {
             y,
             w,
             h,
+            fixed: false,
         }
     }
 
@@ -290,6 +304,13 @@ impl Op {
     /// The source rectangle's top-left corner in a bitmap of `size` (1x units).
     pub fn source(&self, size: [usize; 2]) -> (i32, i32) {
         let n = self.n.max(1) as i32;
+        if self.fixed {
+            return if self.vertical {
+                (self.sx, self.frame as i32 * (self.h + 16) + self.sy)
+            } else {
+                (self.frame as i32 * (self.w + 1) + self.sx, self.sy)
+            };
+        }
         if self.vertical {
             let cell = (size[1] as i32 + 1) / n;
             (self.sx, self.frame as i32 * cell + self.sy)
@@ -306,7 +327,7 @@ impl Op {
     /// (review round 4 of task-187, docs/ui_spec.md section 21). A vertical strip (the grid,
     /// the bank row, the meters) and a part of a frame draw `w` x `h`.
     pub fn size(&self, size: [usize; 2]) -> (i32, i32) {
-        if self.vertical || self.sx != 0 || self.sy != 0 {
+        if self.fixed || self.vertical || self.sx != 0 || self.sy != 0 {
             (self.w, self.h)
         } else {
             let n = self.n.max(1) as i32;
@@ -320,8 +341,13 @@ impl Op {
 /// its frame cell found from the bitmap's 1x size. Every blit is clipped to its bitmap and to
 /// the panel, so no bitmap size can make it fail.
 pub fn compose(b: &Bitmaps, ops: &[Op]) -> ColorImage {
+    compose_sized(b, ops, [W, H])
+}
+
+/// [`compose`] into a panel of `size` units (ReBirth 1.x's is 624 x 395, task-368).
+pub fn compose_sized(b: &Bitmaps, ops: &[Op], size: [usize; 2]) -> ColorImage {
     let n = b.scale.max(1) as i32;
-    let (pw, ph) = (W as i32 * n, H as i32 * n);
+    let (pw, ph) = (size[0] as i32 * n, size[1] as i32 * n);
     let mut img = ColorImage::filled([pw as usize, ph as usize], Color32::BLACK);
     for op in ops {
         let Some(src) = b.get(op.id) else {

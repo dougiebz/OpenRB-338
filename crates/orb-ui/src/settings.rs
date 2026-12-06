@@ -18,10 +18,16 @@
 //! `plugin_theme` (`"photo"`, the default, `"modern"` or `"reborn"`: the plugin editor's look, its
 //! View menu; this fork's, not upstream's),
 //! the keys of the audio output (`audio_driver`, `audio_device`, `audio_device_name`,
-//! `audio_sample_rate`, `audio_buffer_size`: [`AudioChoice`], Options > Audio Output, task-191)
-//! and the table
+//! `audio_sample_rate`, `audio_buffer_size`: [`AudioChoice`], Options > Audio Output, task-191),
+//! the keys of the MIDI input (`midi_input`, `midi_input_device`, `midi_channel`:
+//! [`MidiChoice`], Options > MIDI Input, task-373), the table
 //! `preferred_mods` (an INFO name to the file name preferred among mods that share it,
-//! task-151), so it can be edited by hand. Where it lives (task-289):
+//! task-151) and the tables `randomizer_303_1` and `randomizer_303_2` (the 303 pattern editors'
+//! randomizer panels, task-379: `mode` `"random"` or `"alter"`, `notes` the highlighted note
+//! rows 0..=12, `rows` the highlighted flag rows of `"up"`, `"down"`, `"accent"`, `"slide"`,
+//! and the amounts `note`, `accent`, `slide` 0..=100; absent while all are the defaults,
+//! [`crate::randomizer::Settings::default`]), so it can be edited by hand. Where it lives
+//! (task-289):
 //! 1. `$ORB_UI_CONFIG` if set;
 //! 2. on Windows, `OpenRB-338.toml` in the program's folder while the marker file
 //!    `OpenRB-338.portable` is there (portable mode, `portable.rs`; its content is ignored): when
@@ -45,7 +51,7 @@
 //! (`set_songs_dir`, `set_mods_dir`, `set_last_song_dir`, `set_last_mod_dir`,
 //! `set_startup_sound`, `set_theme`, `set_pattern_editor_303_1_pos`,
 //! `set_pattern_editor_303_2_pos`, `set_pattern_editor_808_pos`,
-//! `set_pattern_editor_909_pos`, `set_preferred_mod`), which win over
+//! `set_pattern_editor_909_pos`, `set_randomizer`, `set_preferred_mod`), which win over
 //! the file even when the value equals what this instance last saw; a field assigned directly
 //! counts as changed when it differs from what was last read or written. The list `recent` is
 //! changed only through `note_recent` (a folder is pushed onto the file's list; a direct assignment
@@ -150,6 +156,26 @@ pub const PLUGIN_THEMES: [Theme; 4] = [
     Theme::Reborn,
     Theme::RebornModern,
 ];
+/// The MIDI input the user chose in Options > MIDI Input (task-373): the standalone app's only.
+/// The default is Any on channel 1. Stored as the keys `midi_input` (`"any"`, `"none"` or
+/// `"device"`), `midi_input_device` (the input's name, with `"device"` only) and
+/// `midi_channel` (1..16). A value of the wrong type or out of range is skipped (its default),
+/// and `"device"` without a name is Any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiChoice {
+    pub device: orb_player::midi_in::Device,
+    /// The Standard Mapping's channel, 1..=16 (the original's preferences: channel 1).
+    pub channel: u8,
+}
+
+impl Default for MidiChoice {
+    fn default() -> Self {
+        MidiChoice {
+            device: orb_player::midi_in::Device::Any,
+            channel: 1,
+        }
+    }
+}
 
 /// The buffer sizes and rates a file may hold: anything else is skipped.
 const AUDIO_BUFFERS: std::ops::RangeInclusive<i64> = 16..=65536;
@@ -309,6 +335,12 @@ pub struct Settings {
     /// This fork's pattern library (`crate::library`): whether the first start opened its
     /// window already. Stored as the bool `library_asked` (false when absent).
     pub library_asked: bool,
+    /// The MIDI input (Options > MIDI Input, task-373).
+    pub midi: MidiChoice,
+    /// The randomizer panels of the 303-1 and 303-2 pattern editors (task-379), stored as the
+    /// tables `randomizer_303_1` and `randomizer_303_2`; the standalone app, the plugin's
+    /// editor and the web page alike.
+    pub randomizer: [crate::randomizer::Settings; 2],
     /// Where this was read from and is written to (`None`: never persisted, as in tests).
     pub file: Option<PathBuf>,
     /// Whether `file` is the portable `OpenRB-338.toml` next to the program (task-289): a
@@ -362,6 +394,8 @@ pub struct Values {
     remote_on: bool,
     remote_token: String,
     library_asked: bool,
+    midi: MidiChoice,
+    randomizer: [crate::randomizer::Settings; 2],
 }
 
 /// Equal when the public fields are (the save bookkeeping is not compared).
@@ -394,6 +428,8 @@ impl Default for Settings {
             remote_on: false,
             remote_token: String::new(),
             library_asked: false,
+            midi: MidiChoice::default(),
+            randomizer: Default::default(),
             file: None,
             portable: false,
             warned: false,
@@ -461,6 +497,9 @@ pub fn default_file() -> Option<PathBuf> {
     }
 }
 
+/// The keys of the two randomizer panels' tables (task-379).
+const RANDOMIZER_KEYS: [&str; 2] = ["randomizer_303_1", "randomizer_303_2"];
+
 /// The name the settings file had before task-289, in the same folder.
 pub const LEGACY_FILE_NAME: &str = "ui.toml";
 
@@ -502,8 +541,88 @@ struct Stored<'a> {
     remote_token: &'a str,
     library_asked: bool,
     // a table, so last
+    midi_input: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    midi_input_device: Option<&'a str>,
+    midi_channel: u8,
+    // tables, so last
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     preferred_mods: BTreeMap<&'a str, &'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    randomizer_303_1: Option<StoredRandomizer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    randomizer_303_2: Option<StoredRandomizer>,
+}
+
+/// A randomizer panel's table in the file (task-379).
+#[derive(Serialize)]
+struct StoredRandomizer {
+    mode: &'static str,
+    notes: Vec<u8>,
+    rows: Vec<&'static str>,
+    note: u8,
+    accent: u8,
+    slide: u8,
+}
+
+/// The names of the flag rows in a randomizer's `rows`, in `Flag::ALL`'s order.
+const RANDOMIZER_ROWS: [&str; 4] = ["up", "down", "accent", "slide"];
+
+impl StoredRandomizer {
+    /// The table of `r`; `None` for the defaults (no table).
+    fn of(r: &crate::randomizer::Settings) -> Option<Self> {
+        (*r != crate::randomizer::Settings::default()).then(|| Self {
+            mode: r.mode.name(),
+            notes: (0..crate::pattern_editor::PITCHES)
+                .filter(|&p| r.note(p))
+                .collect(),
+            rows: RANDOMIZER_ROWS
+                .iter()
+                .zip(r.flags)
+                .filter(|(_, on)| *on)
+                .map(|(n, _)| *n)
+                .collect(),
+            note: r.amounts[0],
+            accent: r.amounts[1],
+            slide: r.amounts[2],
+        })
+    }
+}
+
+/// A randomizer panel's settings from its table: a missing or wrong value keeps the default.
+fn randomizer_of(v: Option<&toml::Value>) -> crate::randomizer::Settings {
+    let mut r = crate::randomizer::Settings::default();
+    let Some(t) = v.and_then(|v| v.as_table()) else {
+        return r;
+    };
+    if let Some(m) = t
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .and_then(crate::randomizer::Mode::from_name)
+    {
+        r.mode = m;
+    }
+    if let Some(list) = t.get("notes").and_then(|v| v.as_array()) {
+        r.notes = list
+            .iter()
+            .filter_map(|v| v.as_integer())
+            .filter(|n| (0..i64::from(crate::pattern_editor::PITCHES)).contains(n))
+            .fold(0, |m, n| m | 1 << n);
+    }
+    if let Some(list) = t.get("rows").and_then(|v| v.as_array()) {
+        let names: Vec<&str> = list.iter().filter_map(|v| v.as_str()).collect();
+        r.flags = RANDOMIZER_ROWS.map(|n| names.contains(&n));
+    }
+    for (i, key) in ["note", "accent", "slide"].into_iter().enumerate() {
+        if let Some(n) = t
+            .get(key)
+            .and_then(|v| v.as_integer())
+            .filter(|n| (0..=100).contains(n))
+        {
+            r.amounts[i] = n as u8;
+        }
+    }
+    r
 }
 
 /// The path when TOML can hold it (valid UTF-8). A lossy string would name another folder, so
@@ -686,6 +805,16 @@ impl Settings {
             rate: number("audio_sample_rate", &AUDIO_RATES),
             buffer: number("audio_buffer_size", &AUDIO_BUFFERS).unwrap_or(DEFAULT_BUFFER),
         };
+        {
+            use orb_player::midi_in::Device;
+            let device = match table.get("midi_input").and_then(|v| v.as_str()) {
+                Some("none") => Device::Off,
+                Some("device") => text("midi_input_device").map_or(Device::Any, Device::Named),
+                _ => Device::Any,
+            };
+            let channel = number("midi_channel", &(1..=16)).map_or(1, |c| c as u8);
+            s.midi = MidiChoice { device, channel };
+        }
         if let Some(t) = table
             .get("theme")
             .and_then(|v| v.as_str())
@@ -708,6 +837,10 @@ impl Settings {
                 }
             }
         }
+        s.randomizer = [
+            randomizer_of(table.get("randomizer_303_1")),
+            randomizer_of(table.get("randomizer_303_2")),
+        ];
         if let Some(t) = table.get("preferred_mods").and_then(|v| v.as_table()) {
             for (name, file) in t {
                 if let Some(f) = file.as_str().filter(|f| !f.is_empty()) {
@@ -738,6 +871,8 @@ impl Settings {
             remote_on: self.remote_on,
             remote_token: self.remote_token.clone(),
             library_asked: self.library_asked,
+            midi: self.midi.clone(),
+            randomizer: self.randomizer,
         }
     }
 
@@ -805,6 +940,14 @@ impl Settings {
         }
         if set("library_asked") || v.library_asked != b.library_asked {
             m.library_asked = v.library_asked;
+        }
+        if set("midi") || v.midi != b.midi {
+            m.midi = v.midi;
+        }
+        for (k, key) in RANDOMIZER_KEYS.into_iter().enumerate() {
+            if set(key) || v.randomizer[k] != b.randomizer[k] {
+                m.randomizer[k] = v.randomizer[k];
+            }
         }
         if self.noted.is_empty() && v.recent != b.recent {
             // The list was assigned as a whole.
@@ -925,6 +1068,13 @@ impl Settings {
         self.base.theme = theme;
     }
 
+    /// Sets the MIDI input choice (`midi_*`, task-373); the next save writes it whatever the
+    /// file holds.
+    pub fn set_midi(&mut self, midi: MidiChoice) {
+        self.midi = midi;
+        self.dirty.insert("midi".into());
+    }
+
     /// Sets the audio output choice (`audio_*`, task-191); the next save writes it whatever the
     /// file holds.
     pub fn set_audio(&mut self, audio: AudioChoice) {
@@ -958,6 +1108,14 @@ impl Settings {
     pub fn set_pattern_editor_909_pos(&mut self, pos: Option<[i32; 2]>) {
         self.pattern_editor_909_pos = pos;
         self.dirty.insert("pattern_editor_909_pos".into());
+    }
+
+    /// Sets the randomizer panel of the 303-`k + 1` pattern editor (`randomizer_303_1` or
+    /// `randomizer_303_2`, task-379); the next save writes it whatever the file holds.
+    pub fn set_randomizer(&mut self, k: usize, r: crate::randomizer::Settings) {
+        let k = k.min(1);
+        self.randomizer[k] = r;
+        self.dirty.insert(RANDOMIZER_KEYS[k].into());
     }
 
     /// The file preferred for the INFO name `name` (ignoring ASCII case), if one is set.
@@ -1031,11 +1189,23 @@ impl Settings {
             remote_on: m.remote_on,
             remote_token: &m.remote_token,
             library_asked: m.library_asked,
+            midi_input: match &m.midi.device {
+                orb_player::midi_in::Device::Any => "any",
+                orb_player::midi_in::Device::Off => "none",
+                orb_player::midi_in::Device::Named(_) => "device",
+            },
+            midi_input_device: match &m.midi.device {
+                orb_player::midi_in::Device::Named(n) => Some(n.as_str()),
+                _ => None,
+            },
+            midi_channel: m.midi.channel,
             preferred_mods: m
                 .preferred_mods
                 .iter()
                 .map(|(n, f)| (n.as_str(), f.as_str()))
                 .collect(),
+            randomizer_303_1: StoredRandomizer::of(&m.randomizer[0]),
+            randomizer_303_2: StoredRandomizer::of(&m.randomizer[1]),
         })
         .map_err(|e| format!("cannot encode: {e}"))?;
         #[cfg(not(target_arch = "wasm32"))]
@@ -1061,6 +1231,8 @@ impl Settings {
         self.section_midi_leds = m.section_midi_leds;
         self.remote_on = m.remote_on;
         self.remote_token = m.remote_token.clone();
+        self.midi = m.midi.clone();
+        self.randomizer = m.randomizer;
         *self.base = m;
         self.noted.clear();
         self.dirty.clear();

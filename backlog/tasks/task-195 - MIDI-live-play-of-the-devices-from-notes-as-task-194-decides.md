@@ -5,12 +5,11 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-11-15T13:03:00Z'
-updated_date: '2026-11-15T13:03:00Z'
+updated_date: '2026-12-04T10:48:00Z'
 labels:
   - player
   - engine
   - docs
-milestone: m-7
 dependencies:
   - TASK-194
 references:
@@ -43,3 +42,9 @@ These acceptance criteria moved here from task-183 (#3..#5), where there was not
 - [ ] #5 docs/midi.md section 4 describes orb's live play as a deliberate difference from the original
 - [ ] #6 A listening check of the 303 played from a note stream rendered to a file is recorded in the notes (from task-183 AC #5)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-04: parked. task-194 was decided A for now (no live play in the standalone app); revisit if the user picks B later.
+<!-- SECTION:NOTES:END -->

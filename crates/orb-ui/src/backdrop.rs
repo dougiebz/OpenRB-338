@@ -27,16 +27,23 @@ pub const SEAM: Color32 = Color32::from_rgb(0x14, 0x18, 0x1b);
 pub const TILE: f32 = 256.0;
 
 /// Paints the desk over `avail` (the window below the menu bar) and the panel's seam color
-/// under the panel of `view`, a skin `size` units wide and high (the shadows are laid in the
-/// panel's pixels around any skin: the height is the panel's 510, the width the skin's
-/// aspect's, 624 for every skin of the panel's aspect and wider for this fork's ReBorn panel).
+/// under the panel of `view`, a skin `size` units wide and high: the shadows are laid around
+/// the skin's panel in panel pixels, 624 wide (624 x 510, or 624 x 395 for ReBirth 1.x's classic
+/// panel, task-368), or 510 high and wider for this fork's ReBorn panel.
 pub fn paint(ui: &Ui, avail: Rect, view: &View, size: Vec2) {
     // the view in the panel's pixels (a skin in the panel's units: the same)
+    // the panel in its pixels: 624 wide (its height the skin's aspect's), or for this fork's
+    // ReBorn panel (510 units high, wider than 624) its own size
+    let reborn = (size.y - PANEL_H).abs() < 0.5 && size.x > PANEL_W + 0.5;
+    let (pw, ph) = if reborn {
+        (size.x, PANEL_H)
+    } else {
+        (PANEL_W, size.y * PANEL_W / size.x)
+    };
     let view = &View {
         origin: view.origin,
-        scale: view.scale / (PANEL_H / size.y),
+        scale: view.scale / (pw / size.x),
     };
-    let panel_w = PANEL_H * size.x / size.y;
     let painter = ui.painter();
     let mut m = Mesh::default();
     for (p, c) in [
@@ -50,7 +57,7 @@ pub fn paint(ui: &Ui, avail: Rect, view: &View, size: Vec2) {
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
     painter.add(Shape::mesh(m));
-    let unit = view.rect(0.0, 0.0, panel_w, PANEL_H);
+    let unit = view.rect(0.0, 0.0, pw, ph);
     let wide = unit.width() < avail.width() - 0.5;
     let tall = unit.height() < avail.height() - 0.5;
     // The tile only where the desk shows, and at one pixel per point whatever the density: its
@@ -77,29 +84,19 @@ pub fn paint(ui: &Ui, avail: Rect, view: &View, size: Vec2) {
     let mut shadow = Mesh::default();
     let s = view.scale;
     if wide {
+        blurred_rect(&mut shadow, view.rect(-5.0, 0.0, 12.0, ph), 5.0 * s, 0.55);
         blurred_rect(
             &mut shadow,
-            view.rect(-5.0, 0.0, 12.0, PANEL_H),
-            5.0 * s,
-            0.55,
-        );
-        blurred_rect(
-            &mut shadow,
-            view.rect(panel_w - (PANEL_W - 616.0), 0.0, 20.0, PANEL_H),
+            view.rect(pw - (PANEL_W - 616.0), 0.0, 20.0, ph),
             5.0 * s,
             0.85,
         );
     }
     if tall {
+        blurred_rect(&mut shadow, view.rect(0.0, -5.0, pw, 12.0), 5.0 * s, 0.55);
         blurred_rect(
             &mut shadow,
-            view.rect(0.0, -5.0, panel_w, 12.0),
-            5.0 * s,
-            0.55,
-        );
-        blurred_rect(
-            &mut shadow,
-            view.rect(0.0, 502.0, panel_w, 20.0),
+            view.rect(0.0, ph - 8.0, pw, 20.0),
             5.0 * s,
             0.85,
         );

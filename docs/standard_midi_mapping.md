@@ -181,27 +181,85 @@ has mode 11 (`sub_41C210`, 0x41C272).
 
 ## 7. Program Synth from Keyboard (notes 12..63 in mode 10; pp. 202-204) [C]
 
-In mode 10 a note below 64 goes to the focused section (`+0x8C`; 0x42EBC4) for step programming:
+Read again for task-189 (2026-12-04) in a read-only headless copy of `Rebirth.exe.i64`. In mode
+10 (`setz` at 0x42EB96) a note below 64 (`cmp 40h` / `jge` at 0x42EBB6) goes to the focused
+section (the focus byte `+0x8C`, 1..4, read at 0x42EBC4): `sub_4402AB` for the 303-1 (view
+`+0x14B8`) and the 303-2 (`+0x2600`), `sub_4435D9` for the 808 (`+0x3748`), `sub_447680` for
+the 909 (`+0x55F8`), each with the note and the "on" flag, **for the note-off too**. Notes 0..11
+fall to each handler's default and do nothing.
 
-- **303** (`sub_4402AB`, 303 view `+0x14B8` / `+0x2600`): notes 12..24 press the 13 pitch keys
-  C..C (members `+0x18C`..`+0x1BC`), 25 and 26 Octave Down and Up (`+0x1C0`, `+0x1F0`), 27
-  Accent (`+0x250`), 28 Slide (`+0x220`) ([G] these four names are the manual's; the buttons were
-  not identified), 29 Note/Pause (`+0x2E0`, OB-13's button), **30 and
-  31 both Back** (`+0x2B0`, the button Backspace presses: key code 30, `sub_492312` case 8; the
-  jump table 0x440561 gives cases 30 and 31 the same code, 0x44050C and 0x440527) (OB-25; the
-  DLL's copy `sub_100261F0`, with no caller found, treats 31 as Step: section 9 item 4), 32
-  Pitch Mode (`+0x310`). Each passes "on" to the button (vtable +0x60): pressed on the note-on,
-  released on the note-off, as the computer keyboard does.
-- **808** (`sub_4435D9`): notes 12..27 toggle step 1..16 of the selected instrument in the shown
-  pattern (`sub_44305C`, the step buttons' message 62); 28..39 select instrument 0..11 (AC, BD,
-  SD, LT, MT, HT, RS, CP, CB, CY, OH, CH).
-- **909** (`sub_447680`): the same, with the 909's instruments (AC, BD, SD, LT, MT, HT, RS, CP,
-  CH, OH, CC, RC); notes 34 and 36 compute the instrument by copy-protection arithmetic ([G]
-  intended 6 and 8). Note 40 toggles the view's byte `+0x6BC` ([G] the Flam button's state,
-  `tr909.flam_button`), which the manual does not list.
+### 7.1 The 303s (`sub_4402AB`)
 
-orb does not map these notes yet (the step programming lives in orb-ui's panel model, not in a
-player command); task-189 does.
+A jump table on `note - 12` (21 cases, 0x4402C2); each case calls slot `+0x60` of a button with
+the "on" flag.
+
+| Note | Button | Member | The view's layout (`sub_43FB06`), x, y | orb's id |
+|---|---|---|---|---|
+| 12..24 | Pitch keys C to the high C | `+0x18C`..`+0x1BC` (pointers) | (52, 89) ... (199, 89) | `key0`..`key12` |
+| 25 | Octave Down | `+0x1C0` | (224, 89) | `down` |
+| 26 | Octave Up | `+0x1F0` | (249, 89) | `up` |
+| 27 | Accent | `+0x250` | (274, 89) | `accent` |
+| 28 | Slide | `+0x220` | 299 [G: copy-protection arithmetic, 0x44008E..0x4400A4], 89 | `slide` |
+| 29 | Note/Pause | `+0x2E0` | (294, 58) | `note_pause` |
+| 30, 31 | Back | `+0x2B0` (0x44050C, 0x440527: the same code) | (328, 62) | `back` |
+| 32 | Pitch Mode | `+0x310` | (20, 74) | `pitch_button` |
+
+The buttons are named by their places: the layout's positions plus the 303 section's origin
+(90, 50) are the classic skin's (`assets/ui/classic.tsv`: `tb303_1.down` at (314, 139),
+`back` at (418, 112), `pitch_button` at (110, 124)). Step (`+0x280`, (325, 90)) and Clear
+(`+0x340`) have no note: notes 30 and 31 both press Back (OB-25; the manual says 31 is Step,
+section 9 item 4; the DLL's copy `sub_100261F0`, with no caller found, does step forward).
+
+**Press and release.** The buttons are `CTriggerBitmapButton`s (ctor `sub_425118`, vtable
+0x4BBC74); slot `+0x60` is `sub_425227`: "on" presses the button (`sub_424FBC(1)`, pressed flag
+`+0x2C` = 1) when it is enabled and not already pressed; "off" releases a pressed one
+(`sub_424FBC(0)`, the flag cleared). The 303 view's poll `sub_43ED76` acts on a button's change
+only when the new value is nonzero, the keys through `sub_43F590(i, v)`, which also returns at
+once for 0 (0x43F5AE). So a note acts on its note-on, as a mouse down; its note-off only lets the
+button up; a second note-on on a held button does nothing (30 and 31 held together step back
+once), and either note's note-off releases Back.
+
+**A pitch key sets only the pitch.** `sub_43F590` stores the key's index in byte 0 of the edit
+step (`*sub_43EA04(this) = a2`, 0x43F5BB) and sends field 0 (`sub_43ED1D(0, ..)`, 0x43F5D4),
+then in pitch mode moves on (`sub_43F543(1)`, 0x43F5EA); the step's note/rest byte (field 5) is
+the Note/Pause button's alone (`v16[5]` toggled in `sub_43ED76`). A cleared step is a rest, so
+a pattern programmed with pitch keys alone stays silent: each step needs its Note/Pause too
+(the computer keyboard's keys press the same buttons and behave the same). The
+`midi_source synth` example's sequence (`orb_player::midi::PROGRAM_SYNTH_DEMO`, task-189's
+review) gives each step its Note/Pause before its key.
+
+### 7.2 The 808 and the 909 (`sub_4435D9`, `sub_447680`)
+
+Every case tests the "on" flag first: a note-off does nothing.
+
+| Note | 808 | 909 |
+|---|---|---|
+| 12..27 | Steps 1..16 of the selected instrument, on/off | Steps 1..16 of the selected instrument, on/off |
+| 28..39 | Select AC, BD, SD, LT, MT, HT, RS, CP, CB, CY, OH, CH | Select AC, BD, SD, LT, MT, HT, RS, CP, CH, OH, CC, RC |
+| 40 | nothing | Flam button on/off |
+
+- **A step note** reads the step of the selected instrument in the shown pattern and writes
+  `v = (c == 0)`: the 808 `sub_4430B7` / `sub_44305C` (message 62), the 909 `sub_4471A0` /
+  `sub_447153` (message 79; `neg`, `sbb`, `inc` at 0x4476D5..0x4476D9). So the 909's value is 1
+  (a low note) for every instrument, the AC row too (whose mouse value is 2), and an accented or
+  flam step (2, 3) becomes 0. The note does not clear the other hi-hat: the 909's mouse handler
+  does that with a second `sub_447153` call of its own (`docs/ui_spec.md` section 7), the note
+  calls `sub_447153` once.
+- **The instrument notes** call `sub_4433C4(0..11)` (808) and `sub_4474D6(0..11)` (909). The
+  909's 34 and 36 compute the index from copy-protection globals,
+  `((u8)dword_4D991C | dword_4D995C & 0xFF00) - dword_4D9D9C` (0x447C3C..0x447C60) and
+  `(dword_4D8C4C - 731) / 3 - 13` (0x447C90..0x447CAC), all four 0 in the file (set at run
+  time); [G] intended 6 (RS) and 8 (CH), the sequence of the other notes.
+- **Note 40** (909 only) flips the view's byte `+0x6BC` (1724; 0x447D1D), the Flam button's state
+  (`docs/ui_spec.md` section 7, `+1724`), with no redraw call; the manual does not list it.
+
+orb: `crates/orb-player/src/midi.rs` gives these as panel actions (`Action::Synth` with the
+button and pressed / released, `Action::DrumStep`, `Action::Instrument`, `Action::Flam`) to the
+section the layer's focus names (the focus notes 65..68, or `StandardMapping::set_focus` from the
+panel); the standalone app applies them to the panel (`Panel::midi_button`,
+`Panel::toggle_drum_step`, the Flam button's press; `crates/orb-ui/src/midi_window.rs`), whose
+step edits go to the engine as the mouse's do. The plugin drops them with the other view actions
+(`docs/plugin.md` section 8).
 
 ## 8. Defaults and settings
 
@@ -213,7 +271,10 @@ dialog's radio, `sub_41E959` 0x41EABE / 0x41EACA), and on the keyboard mode (sec
 `docs/midi.md` has the settings. orb's layer listens to one channel (`StandardMapping::channel`,
 default 0 = channel 1), is on when its source feeds it, and has the mode. The plugin
 (`docs/plugin.md` section 8) feeds it only when its Remote MIDI setting is on (off by default)
-and sets the channel to 16 by default (channels 1..4 are its device channels).
+and sets the channel to 16 by default (channels 1..4 are its device channels). The standalone
+app feeds it from the input Options > MIDI Input... chooses, on the window's channel (default 1;
+Device "None" turns it off, the original's Remote MIDI Control off), with the keyboard mode of
+the Options menu (task-373, `docs/midi.md` section 6).
 
 ## 9. Differences from the manual
 
@@ -232,12 +293,12 @@ except where section 10 says otherwise).
    and the two bar notes (72, 73) do nothing in pattern mode (transport `+0x2C` tested at
    0x429C62, 0x429CA1, 0x429CC9). orb: the same.
 4. **Synth "Step" and "Back"** (p. 202, "Synth Section Switches"): "G0 31 Step", "F#0 30 Back".
-   The binary sends both notes to the Back button (section 7, OB-25); Step has no note. orb: not
-   mapped (section 7). (The DLL holds a copy of the 303's mapping with no caller found, `sub_100261F0`,
+   The binary sends both notes to the Back button (section 7.1, OB-25); Step has no note. orb:
+   the same, both Back. (The DLL holds a copy of the 303's mapping with no caller found, `sub_100261F0`,
    whose note 31 does step forward as the manual says; the exe never uses it: `docs/midi.md`
    4.2.)
 5. **909 note 40** (p. 204 lists 12..39): in Program Synth mode the binary toggles the 909 view's
-   byte `+0x6BC` on note 40 (section 7). orb: not mapped.
+   byte `+0x6BC`, the Flam button, on note 40 (section 7.2). orb: the same.
 6. **PCF Pattern range** (p. 198 gives no range; p. 206, Appendix D: "the 34 PCF patterns"): CC
    94 is clamped to 0..54, the 55 patterns the DLL has (`docs/initial_investigation.md`, the PCF).
    orb: 0..54.
@@ -273,16 +334,34 @@ pattern-selection table.
   sequencer send it for a release). The original's would toggle twice per key press on such a
   keyboard (OB-24).
 - **The copy-protected values** (CC 16, CC 21, CC 100, CC 101) take their intended values [G]
-  (sections 2.1, 3), not a computation from the protection globals. (The 909's program notes 34
-  and 36, section 7, are not mapped yet: task-189.)
+  (sections 2.1, 3), not a computation from the protection globals; so do the 909's Program
+  Synth notes 34 and 36 (instruments 6 and 8, section 7.2).
 - **Always on.** The original's Remote MIDI Control is a preference, off by default [G] (section 8:
   `sub_41C210` stores 0 at 0x41C293, under the unreconciled layout shift); orb's layer has no
-  on/off: it acts whenever a source feeds it. Whether a source feeds it is the plugin's and
-  task-188's choice.
+  on/off: it acts whenever a source feeds it. Whether a source feeds it is the plugin's choice
+  and, in the standalone app, Options > MIDI Input's Device (None: off; Any, the default: on;
+  task-373).
 - **Timing.** The original applies MIDI at the song window's idle time, up to 100 messages a call
   (section 1); orb's layer keeps each message's time and leaves when to apply it to the caller
   (`docs/midi.md`).
-- **The Program Synth notes** (section 7) are not mapped yet.
+- **A 303 button held by a Program Synth note is released by that note's note-off**, whatever
+  the focus or the keyboard mode is by then (the layer remembers the button each note pressed,
+  `StandardMapping::note_off`); and every held button is let go when the keyboard mode changes
+  (a note: the releases come first; the Options menu), when the channel, the input device or
+  the open inputs change, and when another song comes (`StandardMapping::release_held`,
+  `App::midi_release_held` in `crates/orb-ui/src/midi_window.rs`). The original routes the
+  note-off by the focus and the mode of the moment (section 7: `sub_42EAAF` sends it to the
+  focused section only in mode 10), so after a focus or mode change, or a lost note-off, its
+  button keeps its pressed flag (`sub_425227`'s `+0x2C`), shows pressed and takes no further
+  note-on until a note-off reaches it. orb recovers instead. A note that comes again without
+  its note-off, now for another button (the focus moved), lets go of the button it held first.
+  Notes 30 and 31 held together (both Back) behave as in the original: releasing either
+  releases Back.
+- **A Program Synth note on the 909's Flam button** (40) redraws it at once; the original's
+  `sub_447680` flips the byte without a redraw call (0x447D1D), so its button shows the change
+  at the next redraw.
+- **The Program Synth notes in the plugin** are dropped with the other view actions
+  (`docs/plugin.md` section 8): the plugin applies MIDI on its audio side, which has no panel.
 - **The focus note** (65..68) gives orb's view its focus; the original's song msg 35 `{22, row}`
   is not sent (orb's engine has no use for it; the original has no live notes that could need
   it, `docs/midi.md` section 4).

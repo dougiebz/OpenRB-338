@@ -483,6 +483,8 @@ work as ever.
 | | `--browse open\|save\|export\|mod` | starts with the file browser open for that mode |
 | | `--about` | starts with the About window open (task-115) |
 | | `--audio` | starts with Options > Audio Output's window open (task-191) |
+| | `--midi` | starts with Options > MIDI Input's window open (task-373) |
+| | `--midi-map` | starts with Help > Standard MIDI Mapping's window open (task-373) |
 | | `--info` | starts with File > Info's Song Information window open (task-117) |
 | | `--screenshot OUT.png` | saves the window to a PNG after a few frames and quits |
 | | `--debug-panic` / `--debug-panic-window` / `--debug-panic-thread` | panic on purpose: at the start (no display needed), once the window is up, on another thread half a second later (the crash hook, task-157) |
@@ -769,6 +771,10 @@ Validation before merge: `actionlint .github/workflows/*.yml` and `shellcheck sc
 (both from Homebrew). `act` was not used: it cannot run the macOS and Windows runners.
 
 ### Cutting a release (task-113)
+
+With Claude Code, `/release` (`.claude/skills/release/SKILL.md`) runs the steps below up to the
+draft: it asks before deleting old drafts, pushes the tag, waits for the draft and rewrites its
+notes into New Features, Bugfixes and Other Changes. The user tests and publishes the draft.
 
 The tag names the release moment and the user chooses it: `v` + the version of the packages,
 `v<YYYY.MMDD.HHMM>`, the UTC date and time to the minute (`v2026.1028.1930` is 2026-10-28

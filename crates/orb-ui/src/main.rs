@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! --demo  --size WxH  --ppp S  --browse open|save|export|mod  --about  --info  --editor  --audio
-//! --screenshot OUT.png  --play
+//! --midi  --midi-map  --screenshot OUT.png  --play
 //! ```
 //!
 //! `-h` is `--help`; an argument `-psn_...` (Finder on old macOS) is ignored; a bad option prints
@@ -29,8 +29,9 @@
 //! quits. Ctrl/Cmd+O opens the in-app file browser (task-046) to open a song, Ctrl/Cmd+S saves;
 //! `--about` starts with the About window open (for screenshots, task-115), `--info` with File >
 //! Info's Song Information window (task-117), `--audio` with Options > Audio Output's window
-//! (task-191). `--play` presses Play once the song is open (CPU
-//! measurements, task-153).
+//! (task-191), `--midi` with Options > MIDI Input's window and `--midi-map` with Help > Standard
+//! MIDI Mapping's (task-373). `--play` presses Play once the song is open (CPU measurements,
+//! task-153).
 //! `--browse MODE` starts with the browser open for a mode. The browser's folders are kept in the
 //! settings file (`OpenRB-338/OpenRB-338.toml` in the configuration folder, or `$ORB_UI_CONFIG`).
 
@@ -71,6 +72,10 @@ struct Args {
     editor: bool,
     /// `--audio`: start with the Audio Output window open (task-191).
     audio: bool,
+    /// `--midi`: start with the MIDI Input window open (task-373).
+    midi: bool,
+    /// `--midi-map`: start with the Standard MIDI Mapping window open (task-373).
+    midi_map: bool,
     /// `--play`: press Play once the song is open (CPU measurements, task-153).
     play: bool,
     size: [f32; 2],
@@ -110,6 +115,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Exit> {
         info: false,
         editor: false,
         audio: false,
+        midi: false,
+        midi_map: false,
         play: false,
         size: [PANEL_W, PANEL_H],
         sized: false,
@@ -128,6 +135,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Exit> {
             "--info" => r.info = true,
             "--editor" => r.editor = true,
             "--audio" => r.audio = true,
+            "--midi" => r.midi = true,
+            "--midi-map" => r.midi_map = true,
             "--play" => r.play = true,
             "--debug-panic" => r.debug_panic = Some(DebugPanic::Start),
             "--debug-panic-window" => r.debug_panic = Some(DebugPanic::Window),
@@ -226,6 +235,8 @@ fn main() -> eframe::Result {
         info,
         editor,
         audio,
+        midi,
+        midi_map,
         play,
         size,
         sized,
@@ -345,6 +356,14 @@ fn main() -> eframe::Result {
             if let Some(n) = start_notes.pop() {
                 app.status = Some(n);
             }
+            // the MIDI input with the saved choice (task-373); a message wakes the window
+            match orb_player::midi_in::midir_backend::Midir::new() {
+                Ok(b) => {
+                    let ctx = cc.egui_ctx.clone();
+                    app.start_midi(Box::new(b), Some(Arc::new(move || ctx.request_repaint())));
+                }
+                Err(e) => app.midi_unavailable(&e),
+            }
             // the song (or the new empty song) and its mod's startup sound; nothing in the demo,
             // which has no player
             // (the errors of the start are one box)
@@ -368,6 +387,12 @@ fn main() -> eframe::Result {
             }
             if audio {
                 app.show_audio();
+            }
+            if midi {
+                app.show_midi();
+            }
+            if midi_map {
+                app.show_midi_help();
             }
             if play {
                 app.panel.press("transport.play", 0.0);
@@ -681,7 +706,16 @@ mod tests {
     fn no_arguments_is_the_new_song() {
         let a = parse(&[]).unwrap();
         assert_eq!(a.song, None);
-        assert!(!a.demo && !a.about && !a.info && !a.audio && !a.sized && !a.play);
+        assert!(
+            !a.demo
+                && !a.about
+                && !a.info
+                && !a.audio
+                && !a.midi
+                && !a.midi_map
+                && !a.sized
+                && !a.play
+        );
         assert_eq!(a.size, [PANEL_W, PANEL_H]);
     }
 
@@ -718,12 +752,16 @@ mod tests {
             "--about",
             "--info",
             "--audio",
+            "--midi",
+            "--midi-map",
             "--screenshot",
             "out.png",
             "--play",
         ])
         .unwrap();
-        assert!(a.demo && a.about && a.info && a.audio && a.sized && a.play);
+        assert!(
+            a.demo && a.about && a.info && a.audio && a.midi && a.midi_map && a.sized && a.play
+        );
         assert_eq!(a.size, [300.0, 200.0]);
         assert_eq!(a.ppp, Some(2.0));
         assert_eq!(a.browse, Some(Mode::Export));

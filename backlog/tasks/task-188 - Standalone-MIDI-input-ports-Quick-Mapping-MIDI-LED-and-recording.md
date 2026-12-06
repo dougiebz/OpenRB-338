@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@agent-complex'
 created_date: '2026-11-15T12:11:00Z'
+updated_date: '2026-12-04T11:03:00Z'
 labels:
   - re
   - ui
@@ -12,7 +13,7 @@ labels:
   - docs
 milestone: m-7
 dependencies:
-  - TASK-182
+  - TASK-373
 references:
   - docs/midi.md
   - docs/ui_spec.md
@@ -39,10 +40,14 @@ The MIDI output does not have to match the original sample for sample; it should
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The app lists the MIDI inputs (including a virtual port it creates on macOS), lets the user choose one, remembers the choice, and survives a port that disappears or fails to open (an error box, no panic)
-- [ ] #2 Quick Mapping works as docs/midi.md describes the original's (what can be mapped, the UI that sets it, how it combines with the Standard Mapping, how it is saved), each fact [C] with addresses or [G]
-- [ ] #3 Any setting the Standard Mapping depends on is available in the UI the original uses for it, and docs/ui_spec.md describes the new UI
-- [ ] #4 The panel's MIDI LED lights on input as in the original, and docs/ui_spec.md no longer calls it out of scope
-- [ ] #5 In song mode with record on, a control moved by MIDI is recorded like a mouse move, checked by a test
-- [ ] #6 cargo tests cover Quick Mapping and the port-to-layer path without a real port; a manual check with a virtual port and sendmidi on macOS is recorded in the notes with the commands used
+- [ ] #1 Quick Mapping works as docs/midi.md describes the original's (what can be mapped, the UI that sets it, how it combines with the Standard Mapping, how it is saved), each fact [C] with addresses or [G]
+- [ ] #2 Any setting the Standard Mapping depends on is available in the UI the original uses for it, and docs/ui_spec.md describes the new UI
+- [ ] #3 In song mode with record on, a control moved by MIDI is recorded like a mouse move, checked by a test
+- [ ] #4 cargo tests cover Quick Mapping and the port-to-layer path without a real port; a manual check with a virtual port and sendmidi on macOS is recorded in the notes with the commands used
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-04: split by the user. The port choice (Options > MIDI Input...: Device Any/None/devices, Channel), the status-bar warnings and the MIDI LED moved to task-373 (former criteria 1 and 4). This task keeps Quick Mapping, the Standard Mapping's other settings, and recording MIDI moves in song mode, on top of task-373. task-194 was decided A (no live play).
+<!-- SECTION:NOTES:END -->

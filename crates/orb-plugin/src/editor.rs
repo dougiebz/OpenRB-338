@@ -435,6 +435,8 @@ impl NiceEguiApp for EditorApp {
         let requests = clock.handle();
         egui_ctx.set_request_repaint_callback(move |info| requests.request_after(info.delay));
         self.clock = Some(clock);
+        // an overlay a full queue kept the last closing from restoring (task-379)
+        let _ = guard("restore", || self.params.restore_unsaved());
         // a panic leaves the window empty (`guard`)
         self.app = guard("build", || {
             egui_extras::install_image_loaders(&egui_ctx);
@@ -476,8 +478,10 @@ impl NiceEguiApp for EditorApp {
         if let Some(app) = &mut self.app
             && guard("frame", || app.show(ui)).is_err()
         {
-            // the panel is gone until the editor is opened again
+            // the panel is gone until the editor is opened again; the randomizer's overlay
+            // goes with it (task-379)
             self.app = None;
+            let _ = guard("restore", || self.params.restore_unsaved());
         }
         // a pattern drag-out asked for in the frame: the native drag, after the frame
         if let Some(path) = self.drag.take() {
@@ -518,6 +522,9 @@ impl NiceEguiApp for EditorApp {
         // dropping the panel; a panic in its drop is logged
         let app = self.app.take();
         let _ = guard("editor_closed", move || drop(app));
+        // the randomizer's overlay ends with the editor: the engine plays the song's patterns
+        // again (task-379)
+        let _ = guard("editor_closed", || self.params.restore_unsaved());
         // drags not begun are dropped; old clips are removed
         let _ = guard("editor_closed", || {
             drag::editor_closed();
@@ -1175,6 +1182,24 @@ impl Port for PluginPort {
             },
         };
         Ok(())
+    }
+
+    /// The randomizer's overlay (task-379) goes to the engine only: the state keeps the
+    /// pattern the editor's song has.
+    fn send_unsaved(&mut self, c: Command) -> Result<(), Command> {
+        let keep = match &c {
+            Command::Pattern {
+                device,
+                pattern,
+                bytes,
+            } => Command::Pattern {
+                device: *device,
+                pattern: *pattern,
+                bytes: bytes.clone(),
+            },
+            _ => return self.send(c),
+        };
+        self.params.edit_unsaved(c).map_err(|_| keep)
     }
 
     fn snapshot(&mut self) -> &Snapshot {

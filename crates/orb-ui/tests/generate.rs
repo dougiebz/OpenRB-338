@@ -174,7 +174,7 @@ fn the_live_keys_mute_solo_and_switch_the_effects() {
             egui::Modifiers::NONE
         },
     };
-    let mut tap = |h: &mut Harness, k, shift| {
+    let tap = |h: &mut Harness, k, shift| {
         h.frame(vec![key(k, true, shift)]);
         h.frame(vec![key(k, false, shift)]);
     };

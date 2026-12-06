@@ -243,6 +243,16 @@ pub struct App {
     pub(crate) audio_serial: u32,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) audio_ui: crate::audio_window::AudioUi,
+    /// The MIDI input (task-373; the standalone app's, `None` in a plugin, the tests and the
+    /// web page) and the Options > MIDI Input window: open, the number of its opens (its id)
+    /// and the inputs it lists.
+    pub midi: Option<crate::midi_window::MidiInput>,
+    pub(crate) midi_open: bool,
+    pub(crate) midi_serial: u32,
+    pub(crate) midi_ports: Vec<orb_player::midi_in::Port>,
+    /// The same for the Help > Standard MIDI Mapping window (`App::midi_help_ui`, task-373).
+    pub(crate) midi_help_open: bool,
+    pub(crate) midi_help_serial: u32,
     /// The same for the Help > Keyboard Shortcuts window (`App::key_help_ui`).
     pub(crate) key_help_open: bool,
     pub(crate) key_help_serial: u32,
@@ -282,6 +292,9 @@ pub struct App {
     overlay_alpha: f32,
     /// This fork's per-section MIDI LEDs (`crate::section_leds`).
     section_leds: crate::section_leds::SectionLeds,
+    /// Whether the last frame's crossfade drew each skin's whole view, desk included (panels
+    /// of two sizes, task-368).
+    fade_whole_views: bool,
     /// The size of the splash picture the last frame gave the skins (for tests).
     splash_in_frame: Option<[usize; 2]>,
     shot: Option<Shot>,
@@ -400,6 +413,12 @@ impl App {
             audio_serial: 0,
             #[cfg(not(target_arch = "wasm32"))]
             audio_ui: Default::default(),
+            midi: None,
+            midi_open: false,
+            midi_serial: 0,
+            midi_ports: Vec::new(),
+            midi_help_open: false,
+            midi_help_serial: 0,
             key_help_open: false,
             key_help_serial: 0,
             plugin_usage_open: false,
@@ -420,6 +439,7 @@ impl App {
             fade: None,
             overlay_alpha: 0.0,
             section_leds: Default::default(),
+            fade_whole_views: false,
             splash_in_frame: None,
             shot,
             frame_stats: FrameStats::from_env(),
@@ -538,6 +558,13 @@ impl App {
     /// `None` when Options > Show MIDI LEDs per Section has them hidden.
     pub fn section_leds(&self) -> Option<[bool; 4]> {
         self.section_leds.shown()
+    }
+
+    /// Whether the last frame's crossfade faded the two skins' whole views, each with its
+    /// desk, as it does for panels of two sizes (ReBirth 1.x's classic panel, task-368); false
+    /// for two panels of one size, whose desks are the same.
+    pub fn fade_whole_views(&self) -> bool {
+        self.fade_whole_views
     }
 
     /// The classic overlay's alpha of the last frame while a crossfade runs (task-268).
@@ -1716,6 +1743,15 @@ impl ResizeTrack {
     }
 }
 
+/// Paints `skin`'s whole view over the window `avail` at `alpha`: the desk, the shadows and the
+/// panel at `view` (a crossfade between panels of two sizes, task-368).
+fn paint_whole(ui: &mut Ui, avail: Rect, view: &View, skin: &dyn Skin, f: &Frame, alpha: f32) {
+    let mut over = ui.new_child(egui::UiBuilder::new().max_rect(avail));
+    over.multiply_opacity(alpha.clamp(0.0, 1.0));
+    crate::backdrop::paint(&over, avail, view, skin.layout().size);
+    skin.paint(&mut over, view, f);
+}
+
 /// The id under which `App::show` keeps the egui time a resize counts as going on until.
 fn resize_id() -> egui::Id {
     egui::Id::unique("orb-ui resize until")
@@ -1899,6 +1935,9 @@ impl App {
             self.status = Some(n);
         }
         self.check_audio(ui.ctx());
+        // the MIDI input's messages (task-373), before the panel is drawn (its LED)
+        let t = ui.input(|i| i.time);
+        self.midi_frame(ui.ctx(), t);
         // The theme is always dark (task-127): the colors of the windows assume it. Set on
         // every frame, so a system theme that changes at run time cannot switch it back.
         if ui.ctx().options(|o| o.theme_preference) != egui::ThemePreference::Dark {
@@ -2018,6 +2057,7 @@ impl App {
         };
         self.splash_in_frame = splash.as_ref().map(|t| t.size());
         // the crossfade's alpha of this frame and the classic skin it fades (task-268)
+        let mut whole_views = false;
         let fading = match (self.fade.as_mut(), self.classic.as_ref()) {
             (Some(fade), Some((_, classic))) => Some((fade.alpha(now), classic.clone())),
             _ => None,
@@ -2038,11 +2078,21 @@ impl App {
             if let Some((alpha, classic)) = &fading {
                 // The crossfade (task-268): the modern or photo skin, then the classic image
                 // over it. Both are live; the desk and the shadows above are the target skin's.
-                let vector = self.vector.clone();
-                let mview = View::fit_size(area, ppp, vector.layout().size);
-                vector.paint(ui, &mview, &frame);
+                let modern = self.vector.clone();
+                let mview = View::fit_size(area, ppp, modern.layout().size);
                 let cview = View::fit_size(area, ppp, classic.layout().size);
-                classic.paint_over(ui, &cview, &frame, *alpha);
+                if classic.layout().size == modern.layout().size {
+                    modern.paint(ui, &mview, &frame);
+                    classic.paint_over(ui, &cview, &frame, *alpha);
+                } else {
+                    // Panels of two sizes (ReBirth 1.x's classic panel, task-368): each view
+                    // is the whole window, its desk, shadows and panel. The modern view is
+                    // drawn opaque and the classic one over it at the fade's alpha, so the
+                    // desk around the smaller panel fades too and nothing pops.
+                    paint_whole(ui, avail, &mview, &*modern, &frame, 1.0);
+                    paint_whole(ui, avail, &cview, &**classic, &frame, *alpha);
+                    whole_views = true;
+                }
                 ui.ctx().request_repaint();
             } else {
                 skin.paint(ui, &view, &frame);
@@ -2058,12 +2108,14 @@ impl App {
             let input = self.browser.is_none() && !self.asking() && !self.error_open();
             self.drawer_handle(ui, &view, input);
         }
+        self.fade_whole_views = whole_views;
         self.overlay_alpha = match &fading {
             Some((alpha, _)) => *alpha,
             None => f32::from(self.theme() == crate::settings::Theme::Classic),
         };
         if self.fade.is_some_and(|f| f.done(now)) {
             let to = self.fade.take().map_or(0.0, |f| f.to);
+            self.fade_whole_views = false;
             if to == 0.0 {
                 self.classic = None;
             }
@@ -2076,6 +2128,17 @@ impl App {
         self.section_leds.paint(ui, &view, theme, visible, now);
         // a plugin's LEDs, menus and resize corner (task-201)
         self.plugin_ui(ui, &view, now);
+        // the standalone's MIDI LED in the modern skin, whose table has no row for it: the
+        // plugin's lit part over the dark LED of the art (task-373); the classic tables draw it
+        // from their own row (12041's green frame)
+        if !self.is_plugin()
+            && fading.is_none()
+            && self.theme() == crate::settings::Theme::Modern
+            && self.panel.led_lit("transport.midi_led", now)
+        {
+            let (x, y, w, h) = crate::embed::MIDI_LED;
+            paint_part(ui, "led_transport_on", view.rect(x, y, w, h));
+        }
 
         // Send what was done, take what the engine did (the panel follows playback).
         self.note_edits();
@@ -2135,6 +2198,8 @@ impl App {
         self.key_help_ui(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.audio_ui(&ctx);
+        self.midi_ui(&ctx);
+        self.midi_help_ui(&ctx);
         self.plugin_usage_ui(&ctx);
         self.routing_ui(&ctx);
         self.mod_info_ui(&ctx);

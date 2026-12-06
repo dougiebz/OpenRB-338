@@ -34,7 +34,8 @@
   }
   #orb-error h1 { font-size: 15px; margin: 0 0 0.8em; }
   #orb-error-text { white-space: pre-wrap; margin: 0 0 1em; }
-  #orb-error button { font: inherit; padding: 0.3em 1.2em; }
+  #orb-error button { font: inherit; padding: 0.3em 1.2em; margin-right: 0.6em; }
+  #orb-error button[hidden] { display: none; }
 </style>
 <!-- visitor counts: GoatCounter (cookieless), page views only, the web app's own site -->
 <script data-goatcounter="https://openrb338-web.goatcounter.com/count"
@@ -51,6 +52,8 @@
   <div>
     <h1 id="orb-error-title">OpenRB-338</h1>
     <p id="orb-error-text"></p>
+    <!-- shown by the renderer's error boxes on WebGPU (orb_ui::web, task-374) -->
+    <button id="orb-error-webgl" hidden>Try compatibility mode (WebGL)</button>
     <button id="orb-error-reload">Reload</button>
   </div>
 </div>

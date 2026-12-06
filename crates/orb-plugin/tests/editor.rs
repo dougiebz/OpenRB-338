@@ -678,6 +678,75 @@ fn the_edit_menu_opens_a_303_pattern_editor(k: usize) {
     assert_eq!(h.app.undo_name(), None);
 }
 
+/// task-379: the 303 editor's randomizer works in the plugin's editor, and its overlay never
+/// reaches the plugin's state (what the host saves, the clip export, a rebuilt engine) until
+/// Apply writes it.
+#[test]
+fn the_randomizers_overlay_stays_out_of_the_plugins_state_until_apply() {
+    let mut h = Harness::new(with("303_accent0"));
+    let item = orb_ui::pattern_editor::menu_item(0);
+    h.open_menu_with(item);
+    let (r, _) = h.app.edit_item(item).expect("drawn");
+    h.click(r.center());
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let p = h.app.pattern_editor(0).pattern as usize;
+    let state = |h: &Harness| h.params.main().doc.patterns[0][98 * p..][..98].to_vec();
+    let base = state(&h);
+    h.app.set_randomizer_seed(0, 77);
+    let dice = h.app.pattern_editor_hit(0, "dice").expect("the dice");
+    h.click(dice.center());
+    h.process(&[]);
+    h.frame(vec![]);
+    assert!(h.app.randomizer_open(0));
+    let over = h.app.randomizer_overlay(0).expect("an overlay");
+    assert_ne!(over, base);
+    assert_eq!(state(&h), base, "the state keeps the base");
+    assert_eq!(h.app.link.as_ref().unwrap().pattern(0, p as u8), &base[..]);
+    let apply = h.app.pattern_editor_hit(0, "apply").expect("Apply");
+    h.click(apply.center());
+    h.process(&[]);
+    h.frame(vec![]);
+    assert_eq!(state(&h), over, "Apply writes it into the state");
+    assert_eq!(h.app.undo_name(), Some("Randomize Pattern"));
+}
+
+/// task-379, the review: the plugin's GUI closing with the randomizer's panel open drops the
+/// panel (the App) without its per-frame restore; the instance then sends the document's
+/// pattern again (`OrbParams::restore_unsaved`, which `EditorApp::editor_closed` and a failed
+/// frame call), so the engine plays the base.
+#[test]
+fn closing_the_plugins_gui_with_the_panel_open_restores_the_base() {
+    let mut h = Harness::new(with("303_accent0"));
+    h.app.open_pattern_editor(0);
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let p = h.app.pattern_editor(0).pattern as usize;
+    let base = h.params.main().doc.patterns[0][98 * p..][..98].to_vec();
+    h.app.set_randomizer_seed(0, 5);
+    let dice = h.app.pattern_editor_hit(0, "dice").expect("the dice");
+    h.click(dice.center());
+    h.process(&[]);
+    h.frame(vec![]);
+    h.process(&[]);
+    let engine = |h: &mut Harness| {
+        h.core.audio_mut().current_mut().frame.devices.channels[0]
+            .patterns_mut()
+            .unwrap()[98 * p..][..98]
+            .to_vec()
+    };
+    let over = h.app.randomizer_overlay(0).expect("an overlay");
+    assert_ne!(over, base);
+    assert_eq!(engine(&mut h), over, "the engine plays the overlay");
+    // the GUI closes: the App goes without a frame to restore anything
+    h.params.restore_unsaved();
+    h.process(&[]);
+    assert_eq!(engine(&mut h), base, "the engine plays the base again");
+    assert_eq!(h.params.main().doc.patterns[0][98 * p..][..98], base[..]);
+}
+
 /// task-280: the plugin's Edit menu opens the 808 pattern editor (no shortcut text, with the
 /// TR-808 focused too); a click in it edits the plugin's song, and Undo takes it back.
 #[test]
@@ -1077,13 +1146,20 @@ fn the_leds_follow_the_snapshot_flags() {
     }]);
     h.frame(vec![]);
     assert_eq!(h.app.plugin_leds().map(|l| l.1), Some(true), "MIDI lit");
-    for _ in 0..10 {
+    // the original's 300 ms (docs/midi.md 6.1); a frame is 16 ms of the harness's time
+    for _ in 0..18 {
         h.frame(vec![]);
     }
     assert_eq!(
         h.app.plugin_leds().map(|l| l.1),
+        Some(true),
+        "MIDI lit at 288 ms"
+    );
+    h.frame(vec![]);
+    assert_eq!(
+        h.app.plugin_leds().map(|l| l.1),
         Some(false),
-        "MIDI out again"
+        "MIDI out again at 304 ms"
     );
     // the preview (task-217): Sync and Bar dark while the host plays; the MIDI LED still
     // blinks on input, which the preview ignores
@@ -1147,7 +1223,7 @@ fn the_section_leds_follow_their_channels_and_the_setting() {
         Some([false, false, true, false]),
         "808"
     );
-    for _ in 0..10 {
+    for _ in 0..25 {
         h.frame(vec![]);
     }
     assert_eq!(h.app.section_leds(), Some([false; 4]), "dark again");

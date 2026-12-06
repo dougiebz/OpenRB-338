@@ -1,4 +1,4 @@
-//! This fork's ReBorn grid editors (not upstream's; `docs/ui_spec.md` section 27): in the ReBorn
+//! This fork's ReBorn grid editors (not upstream's; `docs/ui_spec.md` section 29): in the ReBorn
 //! look ([`crate::skin::reborn`]) a grid editor of each row's current pattern sits in the
 //! inserted column beside the row, on the row's display ([`crate::skin::reborn::screen`]).
 //!

@@ -228,7 +228,8 @@ fn text(ui: &mut egui::Ui, t: &str) {
     ui.add(egui::Label::new(j).wrap());
 }
 
-fn draw(ui: &mut egui::Ui, blocks: &[Block]) {
+/// Draws the blocks (also Help > Standard MIDI Mapping's page, `midi_help.rs`).
+pub(crate) fn draw(ui: &mut egui::Ui, blocks: &[Block]) {
     for (n, b) in blocks.iter().enumerate() {
         match b {
             // the window's title says it

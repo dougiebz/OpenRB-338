@@ -1,4 +1,4 @@
-//! This fork's ReBorn look (docs/ui_spec.md section 27), headless: View > ReBorn selects it and
+//! This fork's ReBorn look (docs/ui_spec.md section 29), headless: View > ReBorn selects it and
 //! the settings keep it, old settings files still load, the other skins are unchanged, the
 //! grids show each row's current pattern and the playing step, and a click or a drag edits the
 //! pattern through the pattern editors' path (the song is modified, Undo restores it).

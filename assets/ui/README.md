@@ -315,6 +315,13 @@ control), drawn in the table's order. Its parameters: `n` (frames), `v=1` (a ver
 is `base=` plus the index of the first `of=` control that is on: the pattern grid, the bank
 row). It is written by hand, not by orb-ui-art; edits to `layout.tsv` do not touch it.
 
+`classic_1x.tsv` is the same skin's table for a mod named `(1.x) ...` (task-368, docs/ui_spec.md
+section 27): ReBirth 1.x's panel, 624 x 395, read from ReBirth 1.5's exe. It is `classic.tsv`
+less the 909, the compressor, the shuffle, the distortion's SHAPE and the fourth row, with the
+places 1.5 gives differently (the effects column, the transport's LEDs, the mixer's switches, the
+pattern sections' steps display, the 808's step strip). `crates/orb-ui/tests/classic_1x.rs`
+checks that nothing else differs.
+
 ## Notes
 
 - The 8 pattern keys and the bank keys carry their number or letter in the part.

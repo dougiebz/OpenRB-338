@@ -140,7 +140,9 @@ pub(crate) fn show_window(
         .id(id)
         .open(&mut open)
         .collapsible(false)
-        .resizable(false);
+        // sized to its content every frame, so it also shrinks (the 303 editor's randomizer
+        // panel collapsing, task-379); `resizable(false)` alone keeps the largest size
+        .auto_sized();
     if p.place > 0 {
         p.place -= 1;
         // (`current_pos` sets the first frame's place only: a window moved by its title bar

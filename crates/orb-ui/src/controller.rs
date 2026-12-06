@@ -202,6 +202,9 @@ fn fader(panel: &mut Panel, ui: &mut Ui, view: &View, placed: Placed) {
     let (id, mut g) = gesture(ui, placed);
     let f = c.fader();
     let down = r.is_pointer_button_down_on();
+    if r.hovered() || down {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
     if down {
         panel.held = Some(c.id.clone());
         if !g.down {
@@ -311,9 +314,11 @@ impl App {
         self.holds.push(hold);
     }
 
-    /// Whether a computer key that is down holds the button `id` pressed.
+    /// Whether a computer key or a MIDI note (Program Synth, [`Panel::midi_button`]) that is
+    /// down holds the button `id` pressed.
     pub fn key_held(&self, id: &str) -> bool {
         self.holds.iter().any(|h| h.id.as_deref() == Some(id))
+            || self.panel.midi_held.iter().any(|h| h == id)
     }
 
     /// A click anywhere inside a row gives the row the focus (`sub_42ADBB`); a click on the
@@ -371,13 +376,19 @@ impl App {
     fn control(&mut self, ui: &mut Ui, view: &View, p: Placed, now: f64) -> bool {
         let holds = &self.holds;
         let link = &self.link;
-        let key_held = |id: &str| holds.iter().any(|h| h.id.as_deref() == Some(id));
+        // the MIDI-held buttons, borrowed out of the panel for the call (a control's input does
+        // not change them)
+        let midi_held = std::mem::take(&mut self.panel.midi_held);
+        let key_held = |id: &str| {
+            holds.iter().any(|h| h.id.as_deref() == Some(id)) || midi_held.iter().any(|h| h == id)
+        };
         let knob_default = |id: &str| link.as_ref().and_then(|l| l.knob_default(id));
         let aux = Aux {
             key_held: &key_held,
             knob_default: &knob_default,
         };
         let (down, r) = control_input(&mut self.panel, ui, view, p.c, p.n, now, &aux);
+        self.panel.midi_held = midi_held;
         // a plugin's pattern drag-out (task-203); nothing in the standalone app
         if let Some(r) = r
             && p.c.kind == "grid"

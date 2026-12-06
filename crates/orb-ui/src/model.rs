@@ -295,6 +295,12 @@ pub struct Panel {
     pub events: Vec<Event>,
     /// The knob or fader being dragged (set by the window): the engine's value does not move it.
     pub held: Option<String>,
+    /// The MIDI LED is lit while the time is before this (the panel's time in seconds; task-373:
+    /// 300 ms after a message, docs/midi.md section 6). Set by the app's MIDI input.
+    pub midi_until: f64,
+    /// The buttons a MIDI note holds pressed (Program Synth's 303 buttons, task-189): shown
+    /// pressed until the note-off, as a computer key's ([`Panel::midi_button`]).
+    pub midi_held: Vec<String>,
     knobs: HashMap<String, i32>,
     faders: HashMap<String, i32>,
     toggles: HashMap<String, bool>,
@@ -412,6 +418,8 @@ impl Panel {
             vintage: false,
             events: Vec::new(),
             held: None,
+            midi_until: f64::NEG_INFINITY,
+            midi_held: Vec::new(),
             knobs: HashMap::new(),
             faders: HashMap::new(),
             toggles: HashMap::new(),
@@ -1141,6 +1149,47 @@ impl Panel {
         )
     }
 
+    // ---- MIDI's Program Synth (docs/standard_midi_mapping.md section 7, task-189) ---------
+
+    /// A MIDI note presses (`pressed`) or releases the button `id`, as the original's
+    /// `CTriggerBitmapButton` slot +0x60 (`sub_425227`): a press acts as a mouse down unless
+    /// the button is already held, and holds it shown pressed; a release lets it go and does
+    /// nothing else (the 303's buttons act on the press only, `sub_43ED76`, `sub_43F590`).
+    pub fn midi_button(&mut self, id: &str, pressed: bool, now: f64) {
+        let held = self.midi_held.iter().position(|h| h == id);
+        match (pressed, held) {
+            (true, None) => {
+                self.midi_held.push(id.into());
+                self.press(id, now);
+            }
+            (false, Some(i)) => {
+                self.midi_held.remove(i);
+            }
+            _ => {}
+        }
+    }
+
+    /// A MIDI note toggles step `step` of the selected instrument of the 808 (`is808`) or the
+    /// 909: off becomes 1 and any other value 0 (`sub_4435D9` / `sub_447680`: `v = (c == 0)`,
+    /// also on the 909's AC, whose mouse value is 2). The 909's other hi-hat is not cleared: the
+    /// note calls `sub_447153` alone, where the mouse handler clears it with a call of its own.
+    pub fn toggle_drum_step(&mut self, is808: bool, step: usize) {
+        let step = step.min(15);
+        if is808 {
+            let on = !self.steps808[self.inst808][step];
+            self.put_step808(self.inst808, step, on);
+        } else {
+            let i = self.inst909;
+            let value = u8::from(self.steps909[i][step] == 0);
+            self.steps909[i][step] = value;
+            self.emit(Event::Step909 {
+                instrument: i,
+                step,
+                value,
+            });
+        }
+    }
+
     // ---- the computer keyboard's own actions (docs/ui_spec.md section 10) ---------------------
 
     /// Numpad 1 / 2: locates to the loop start / the loop end (clamped to the last bar start)
@@ -1270,11 +1319,16 @@ impl Panel {
             .iter()
             .filter(|s| s.pitch_mode && now < s.flash_until)
             .map(|s| s.flash_until)
+            .chain((now < self.midi_until).then_some(self.midi_until))
             .min_by(f64::total_cmp)
     }
 
-    /// Whether the 303 LED `id` (`tb303_1.key0_led`, `tb303_2.pitch_led`, ...) is lit at `now`.
+    /// Whether the 303 LED `id` (`tb303_1.key0_led`, `tb303_2.pitch_led`, ...) or the MIDI LED
+    /// (`transport.midi_led`) is lit at `now`.
     pub fn led_lit(&self, id: &str, now: f64) -> bool {
+        if id == "transport.midi_led" {
+            return now < self.midi_until;
+        }
         let (section, name) = id.split_once('.').unwrap_or((id, ""));
         let Some(k) = index_of(section, "tb303_") else {
             return false;

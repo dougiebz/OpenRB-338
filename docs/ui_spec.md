@@ -290,7 +290,7 @@ Section (16, 0, 592, 50). Layout `sub_4298B9`, ctor `sub_4291E9`, poll `sub_42A0
 |---|---|---|---|---|---|---|---|---|---|---|
 | Shuffle knob | 11 | 13 | 18 | 19 | 0.0433 | 0.0255 | 0.0288 | 0.0373 | knob | msg 35 id 20 (GLOB shuffle 0..127) |
 | Sync LED | 39 | 2 | 11 | 11 | 0.0881 | 0.0039 | 0.0176 | 0.0216 | led | MIDI sync (task-184) |
-| MIDI LED | 74 | 2 | 11 | 11 | 0.1442 | 0.0039 | 0.0176 | 0.0216 | led | MIDI input (task-188) |
+| MIDI LED | 74 | 2 | 11 | 11 | 0.1442 | 0.0039 | 0.0176 | 0.0216 | led | MIDI input (task-373) |
 | Tempo display (3 digits) | 44 | 27 | 27 | 16 | 0.0962 | 0.0529 | 0.0433 | 0.0314 | display | tempo / 1000 |
 | Tempo up | 73 | 26 | 11 | 9 | 0.1426 | 0.0510 | 0.0176 | 0.0176 | repeat | msg 35 id 4, +1000 |
 | Tempo down | 73 | 35 | 11 | 9 | 0.1426 | 0.0686 | 0.0176 | 0.0176 | repeat | msg 35 id 4, -1000 |
@@ -358,7 +358,11 @@ Behavior (all [C], `sub_42A058` and its callees, ticks: 768 per bar):
   x 458..591, y 1..48 in transport coordinates, i.e. panel x 474..607 (the table row: x 458,
   w 134, h 48).
 - The Sync and MIDI LEDs (three frames: off, green, red) belong to MIDI, in scope since m-7
-  (`docs/midi.md`); until task-184 (sync) and task-188 (the MIDI LED) light them, draw them dark.
+  (`docs/midi.md`). **The MIDI LED** is green (frame 1) while less than 300 ms have passed since
+  the last message the input port delivered, of any kind and channel, else off (frame 0); never
+  red (`sub_42A058` 0x42A6AE..0x42A6D9 with `sub_4091FE`, the stamp `sub_4091E5` in the input
+  callback; `docs/midi.md` section 6.1) [C]. OpenRB-338 lights it so in the standalone app
+  (task-373). The Sync LED stays dark until task-184.
 
 ![transport in song mode](ui_spec/transport_song_mode.png)
 
@@ -403,7 +407,7 @@ Behavior [C]:
 - Both are sent as the pattern-header message `{pattern, field, v}`, field 0 shuffle, 1 length
   (msg 41 sub 42 / 59 / 76, senders `sub_43ECCA`, `sub_441CC9`, `sub_445C88`;
   `docs/song_load.md` section 4.10, which lists every device message of the panel).
-- **orb** (orb's own commands; what the original's Edit menu items do was not read): Edit >
+- **orb** (orb's own commands; the original's Edit menu and how it differs: section 28): Edit >
   Cut, Copy, Paste, Duplicate and Clear Pattern act on the focused pattern editor's pattern,
   else on the selected pattern of the focused row (section 18, task-290), and Edit > Undo takes
   back the last of them.
@@ -946,8 +950,8 @@ The Mac menu variant has "Export Loop as AIFF File..." (106) and "... as Wave Fi
 the PC build uses 108. Closing a modified song asks "Save changes before close?" with Save,
 Cancel and Don't Save (observed). The other menu items (Options, MIDI, Windows, Help) are out of
 scope. Of Edit's pattern functions, orb has its own Cut, Copy, Paste and Duplicate Pattern and a
-one-level Undo (section 18); what the original's items do was not read, except the two
-Initialize commands (task-306, below).
+one-level Undo (section 18); every item of the original's Edit menu, in both modes, and how orb
+differs is section 28 (task-381); the two Initialize commands are below (task-306).
 
 **The Edit menu in song mode [C] (task-306).** The song window's menu update `sub_42BC83`
 (vtable 0x4BBFD4) tests its copy of global byte 0 (song mode, `+0x1060`, 0x42BF24). In song mode
@@ -1366,9 +1370,11 @@ the window, `App::menu`; the headless panel tests run without it) and the comman
 | Options | Play Mod Startup Sound | `Settings::startup_sound`, saved to the settings file at once (a save error goes to the error message box); the original has it in Edit > Preferences (task-086, task-089); the logo click plays the sound whatever it is |
 | Options | Show MIDI LEDs per Section | this fork's addition, not upstream's and not the original's: a check item, on by default, in the standalone app and the plugin's editor (`crates/orb-ui/src/section_leds.rs`). On, each section's pattern strip shows a small green LED right of its "BANK:" label (panel rectangle x 73.5, y 106.7 + 115 per row, 7 x 7, the art's own size, the same on the modern and the classic skin, drawn over whatever skin is active, covering no control) that lights for 0.1 s when MIDI arrives on that section's channel (1..4: 303-1, 303-2, 808, 909; notes of every mode and controllers alike; `Snapshot::section_midi_in`, counted by the plugin). Off, the four are not drawn (for the purists). `Settings::section_midi_leds`, the key `section_midi_leds` (a bool; a file without it reads as on), saved to the settings file at once. The standalone app has no MIDI input yet (task-188), so its LEDs stay dark |
 | Options | Audio Output... | the window of Audio Output (below, task-191); the standalone app only: a plugin's audio is the host's, so its Options menu has no such item |
+| Options | MIDI Input... | the window of MIDI Input (below, task-373), after Audio Output...; the native standalone app only: a plugin's MIDI is the host's, and the web page has no MIDI input (`docs/web.md` section 6) |
 | Options | Output Routing... | a plugin's editor only, after a separator (task-300; `crates/orb-ui/src/routing_window.rs`, `Embed::routing`): a centered, closable window (Escape closes it) with three columns of checkboxes, "To Mix-L/R" (303-1, 303-2, 808, 909, each with an indented "Delay" box under it, task-364: tooltip "Echoes routed to Mix-L/R" when checked, "Echoes routed to 303-1" (the device's name) when unchecked; checking a device checks its Delay, unchecking a Delay unchecks its device; the header reads "Each checkbox is one of the plugin's outputs." / "Unchecked, an output leaves the Mix or the instrument's channel." / "Delay checkbox changes where delay's echoes are routed: the Mix or the instrument's channel.", wrapped to the columns' width), "To 808" (BD .. CY) and "To 909" (BD .. RC), each labeled with its output's name and with the tooltip "#N", the output's VST3 bus index (Mix 0, 303-1 #1, 808 BD #5, 909 RC #26); built from the drum machines' output tables (orb-engine `tr808::OUTPUTS`, `tr909::OUTPUTS`). A click sets the plugin's routing at once (`docs/plugin.md` section 13.1). It scrolls when the window is shorter than it; it fits the plugin's smallest window (536 x 485) |
 | Options | Program Synth (Ctrl+F, Cmd+F on macOS), Select Patterns (Ctrl+G, Cmd+G) | `App::key_mode` (section 10, task-070) |
 | Help | Keyboard Shortcuts... | a centered, closable, scrollable window (Escape closes it) that lists every key orb-ui handles by group (menu shortcuts with Cmd on macOS, the global keys, mode-dependent transport keys, Program Synth with a 303 or a drum machine focused, Select Patterns, windows and the browser); it names the current keyboard mode and marks its groups (task-105; below) |
+| Help | Standard MIDI Mapping... | after Keyboard Shortcuts...; the native standalone app only (task-373; below): a centered, closable, resizable, scrollable window (Escape closes it) like Plugin Usage's, titled "Standard MIDI Mapping", headed "Listening on channel N" (Options > MIDI Input's channel), then the pattern notes of Select Patterns mode (a table: section, on/off note, bank notes, pattern notes), what Program Synth mode's notes do (task-189: a table of the 303's notes and buttons and one of the 808's and the 909's), the switch notes (a table: note, function) and the control changes (a table per section: CC, control, value). Not in the plugin's editor, whose Standard Mapping is off and has no setting (`docs/plugin.md` section 8; its section notes are Plugin Usage's), nor on the web page, which has no MIDI input |
 | Help | About OpenRB-338... | a centered, closable window (Escape closes it) with the app icon (the `app_icon` part), the wordmark (the `logo` part, at 2x), `Version YYYY.MMDD.HHMM (<[dev-]hash[-dirty]>)` with an icon-only copy button (task-279) and the links https://pingw33n.github.io/OpenRB-338/, `Song collection:` https://github.com/pingw33n/rb-songs and `Mod collection:` https://github.com/pingw33n/rb-mods (task-102, task-138, laid out in task-115; since task-179 the wordmark sits on a gray plate, section 19; below) |
 
 The Help menu is last in the bar. Its items are the list `HELP_ITEMS` in `menu.rs`, so a new item
@@ -1393,6 +1399,30 @@ runs it, and its MIDI output also ends its notes (`docs/plugin.md` section 16). 
 song link (the demo panel). The engine's own paths never call it, so nothing renders differently
 without a Panic (`corpus_golden`).
 
+- **Help > Standard MIDI Mapping (task-373).** `crates/orb-ui/src/midi_help.rs`. The page is
+  generated from the mapping layer (`orb_player::midi`): every CC and every note is put through
+  `control_change` and `StandardMapping`, and the result is named after the panel's controls
+  (`link::controls`), so it shows what the app does and cannot drift; it is drawn with Plugin
+  Usage's blocks (`plugin_usage::draw`). `crates/orb-ui/tests/midi_help.rs` holds it to
+  `docs/standard_midi_mapping.md`: the set of mapped CCs, the 303 table's names, section 3's
+  names, the pattern notes `12 + 13r`, and section 4's functions note by note. The user asked
+  for it in task-373's review (2026-12-04).
+- **Options > MIDI Input (task-373).** `crates/orb-ui/src/midi_window.rs`, over
+  `orb_player::midi_in`; the behavior is `docs/midi.md` section 6.2. A centered, closable window
+  (Escape closes it), titled "MIDI Input", with two drop-down lists, a line of text and a
+  read-only "In use" block:
+  - **Device:** "Any" (the default: every MIDI input, also one connected later), "None" (MIDI
+    input off), then each input the system lists, by name. A saved input that is not listed
+    shows as "NAME (not available)" (for the moment until the next listing switches to Any).
+    The list is read when the window opens and when the list opens.
+  - **Channel:** 1..16, default 1: the channel of the Standard Mapping.
+  - The text: "Remote control by the Standard MIDI Mapping; its notes follow Options > Program
+    Synth / Select Patterns."
+  - **In use:** the open inputs' names, comma-separated, or "no input open" (None, or no input
+    listed), or "no MIDI input" (MIDI could not start).
+  - A choice applies at once (the inputs open and close) and is saved at once; a save error goes
+    to the error box (as every Options change). The warnings of the input (a named input gone, an
+    input that cannot be opened) are status-line notifications, never a box.
 - **Options > Audio Output (task-191).** `crates/orb-ui/src/audio_window.rs`, over
   `orb_player::control::Controller`. A centered, closable window (Escape closes it) with four
   drop-down lists, then a read-only "In use" block:
@@ -1458,8 +1488,8 @@ without a Panic (`corpus_golden`).
     marked. The pattern of a focused editor is its row's selected pattern even
     when the selection changed since the editor's last frame (its selection rule runs first). The
   names and shortcuts of Cut, Copy and Paste Pattern are those the original's Edit menu shows
-  (the screenshot in `docs/test_machine.md` section 3); what the original's items do was not
-  read.
+  (the screenshot in `docs/test_machine.md` section 3); what the original's items do, and how
+  orb's differ, is section 28 (task-381).
   - A pattern is **empty** when none of its 16 steps is set, whatever its length and shuffle
     flag: every 808 and 909 step byte 0, every 303 step the Clear state (note 0, no flags, rest
     on), which a new song holds. A 303 pattern of sixteen low C notes with rest off plays and is
@@ -2372,7 +2402,8 @@ selector at `(127 * i + 5) / 11`, the meters by the original's log scale
 127) and the gain-reduction
 LEDs (a bar from the left, `model::gr_lit`; nine 7 x 10 parts of the strip's two rows). The
 pressed looks are the strips' second frames while held (the original's trigger buttons). The
-Sync and MIDI LEDs are a plugin's and stay dark here.
+Sync LED is dark here; the MIDI LED is the table's `led` row `transport.midi_led`, 12041's frame
+1 (green) while lit (task-373, section 3).
 - **The kit**: the app keeps the classic skin of the kit that plays and makes it again when the
   kit changes (`App::apply_theme`); Modern drops it.
 - **Removed with it** (task-267): the Theme Viewer window, Mods > Theme Viewer..., the mod
@@ -2399,7 +2430,8 @@ and a shipped song at 900x700) are pixel-identical to the build before task-266.
 **A skin** (`crates/orb-ui/src/skin/mod.rs`, the trait `Skin`) gives:
 - its **layout** (`skin::Layout`), all in the skin's own units:
   - the panel's **size**; its aspect is the original's 624:510 (every skin keeps it, so the
-    window and the desk are the same for all);
+    window and the desk are the same for all), except ReBirth 1.x's classic panel, 624:395,
+    which the window centers with the desk above and below (section 27);
   - the **controls**: the id (the same ids for every skin, so the panel model, the keys and the
     status line are shared), the kind (section 2's classes), the rectangle, and the kind's
     geometry where it varies: a knob's drag `span`, a fader's track (the rectangle's height)
@@ -2540,8 +2572,9 @@ editor looks the same in the Classic and Modern skins):
   D8, where the arrow is disabled (no wrap; until task-290 they ran on from 303-1 D8 to 303-2
   A1). The bank buttons follow, and the panel selects the pattern, in both modes (the
   selection rules below). Copy, Paste (always enabled; the
-  clipboard is read on the click, task-287) and Clear; Length 1-16, a `DragValue`; and the Shuffle toggle,
-  the pattern's own shuffle flag (byte 0), not the song's shuffle amount.
+  clipboard is read on the click, task-287) and Clear; Length 1-16, a `DragValue`; the Shuffle toggle,
+  the pattern's own shuffle flag (byte 0), not the song's shuffle amount; and the randomizer's
+  dice button (section 23.1).
 - **The step numbers** 1 to 16 over the grid; the playing step's number is amber.
 - **The note grid**: the piano roll's 13 keys on the left, low C at the bottom to the C an
   octave above at the top (pitch 0x0c is real data, so the 13th key is needed); every key is
@@ -2606,7 +2639,8 @@ next time the step plays, marks the song modified and is saved. The panel's pend
 noted and sent first, so a panel edit made before forgets the Undo before the editor's change
 sets its own. The write sets the one-level Undo (section 18) with the pattern's former bytes,
 named after the change: "Edit Pattern" (notes, pauses and flags), "Shift Pattern", "Transpose
-Pattern", "Clear Pattern", "Paste Pattern", "Pattern Length", "Pattern Shuffle". A drag is one
+Pattern", "Clear Pattern", "Paste Pattern", "Pattern Length", "Pattern Shuffle", "Randomize
+Pattern" and "Alter Pattern" (the randomizer's Apply, section 23.1). A drag is one
 change: its later writes keep the Undo of its first (a drag of the Length value too). A change
 that leaves the bytes as they were writes nothing and keeps the Undo. The plugin's Edit menu
 has the same Undo item, with no shortcut (its editor takes no keys; section 20).
@@ -2631,6 +2665,124 @@ is set by Enter (or a click elsewhere), not as each key is typed, so it is one c
 cancels it. egui 0.37's `DragValue` sets a typed value in the frame after an Escape (the field
 lost the focus and the Escape is no longer pressed), so `editor_frame::value_field` drops a
 change in the frames right after an Escape on the focused field.
+
+### 23.1 The randomizer (task-379)
+
+Designed by the user on 2026-12-04 from lovkov-ops' closed pull request 9 (its `random.rs`
+and `scale.rs`; the rest of that pull request was not taken). Code:
+`crates/orb-ui/src/randomizer.rs` (the settings, the rolls, the overlay; unit tests) and
+`crates/orb-ui/src/pattern_editor.rs` (the panel, the highlights, the live overlay); tests:
+`crates/orb-ui/tests/pattern_editor.rs` (the randomizer's section) and
+`crates/orb-plugin/tests/editor.rs` `the_randomizers_overlay_stays_out_of_the_plugins_state_until_apply`.
+The 808 and 909 editors have none. The standalone app, the plugin's editor and the web page
+alike.
+
+**Opening.** A dice button after Shuffle in each 303 window's top row (a die's five-pip face,
+painted in code like the editor's arrows; tooltip "Randomizer"). A click latches it and the
+window widens to the right, uncovering the panel (96 points wide, a line between; the wider
+window, about 604 points, still fits the panel at its native 624-point width); a
+second click, or closing the window, collapses it.
+
+**The panel**, top to bottom:
+- The header **Randomizer** (the window title's font, larger and brighter than the section
+  labels) over a thin line.
+- **Scale**, a dropdown: "None" (no note row), "Chromatic (All Notes)", then the scales rooted
+  on C (no key: the 303's octave is C to high C): Major, Minor, Harmonic minor, Dorian,
+  Phrygian, Major pentatonic, Minor pentatonic, Blues, Whole-tone, Diminished (whole-half) and
+  Bass (root, fifth, flat seventh). An entry sets the highlighted note rows (high C with C). The
+  dropdown shows the entry the highlighted rows equal, and nothing for a manual highlight that
+  is none of them.
+- **Random** and **Alter**, two buttons, one selected.
+- **Amount**: Note, Accent and Slide, sliders 0..100%.
+- **Reroll** and **Apply**.
+
+**The rows it changes.** While the panel is open, the piano keys and the Up, Down, Accent and
+Slide labels are pressable: a highlighted row (an amber bar on its label, an amber tint over
+its grid row) is one the randomizer changes. A press toggles the row under it; a drag gives
+every row it crosses the value the first row took (from an unhighlighted row it highlights,
+from a highlighted one it clears), as on the step grid. The highlighted note rows are the notes
+Random draws from.
+
+**Stable randomness.** A roll gives every step fixed numbers in 0..1 (a seed through
+xorshift64*: for Random a note, pitch, up/down, direction, accent and slide number; for Alter
+one number shared by all the rows and one shuffle order). An amount compares the same numbers
+with another threshold, so a slider only adds or removes values at the edge and never
+reshuffles; Reroll makes a new roll with the same settings. Everything works within the
+pattern's length; the header and the steps beyond it stay.
+
+**Random** makes new values in the highlighted rows:
+- Note (with any note row highlighted): a step is a note when its number is below the amount x
+  0.75 (100% is the natural random line, about 3 steps in 4; less thins it in a fixed order;
+  0% all rests), its pitch drawn from the highlighted rows; a rest keeps its stored pitch.
+- Up and Down follow the Note amount on the note steps: on when the step's number is below the
+  amount x 0.25 (about 1 note in 4 at 100%); with both highlighted the amount x 0.5 is split
+  between them by a second number, never both on one step; a rest gets neither. Up alone clears
+  a Down where it sets an Up, and the reverse: the one exception to "only the highlighted rows
+  change", as in Alter below (task-380 point 7 asks the user whether to keep it).
+- Accent and Slide: on when the step's number is below the amount (0% none, 50% a fair coin,
+  100% every step).
+
+**Alter** moves the values the pattern has. A row's amount is the share of the steps that take
+part (their shared number below it); they pass their values along one cycle in the roll's
+shuffle order, so at 100% every taking-part step's value moves elsewhere. All rows share the
+numbers and the order, so rows with equal amounts move together and different amounts drift
+apart. The Note row (when any note row is highlighted: the note with its rest flag), Up and
+Down use the Note amount; Accent and Slide their own. The highlighted note rows filter the Note
+row (the user's decision of 2026-12-04, task-380): only rests and notes on highlighted rows take
+part, a note on another row keeps its step, and the cycle runs over the remaining steps; Up and
+Down (flags) are not filtered. When Up or Down moves alone onto a step
+that has the other, the one moved in stays and the other is cleared, though its row is not
+highlighted: the exception named under Random (task-380 point 7).
+
+**The overlay.** The randomized pattern is a function of the base pattern, the settings and the
+roll, recomputed whenever one changes, and heard at once: it plays only while both the window
+and its panel are open.
+- The editor shows the overlay; where it removed or moved a note or flag of the base, the
+  base's cell is outlined. Manual edits (clicks, drags, Shift, Transpose, Paste, Clear, Undo)
+  edit the base, and the overlay is made again on top of it. Copy copies the base.
+- Switching the window's pattern (its controls, the panel's selection, song mode's patterns)
+  restores the old pattern and puts the overlay on the new one.
+- **Apply** writes the overlay into the pattern as one edit: one Undo, named "Randomize
+  Pattern" or "Alter Pattern", and the song is modified. The applied pattern then plays as it
+  is: the overlay rests on that pattern until the settings, the roll or the window's pattern
+  change (so Alter does not alter the applied pattern again at once). Closing and reopening the
+  panel or the window does not end the rest; a switch to another pattern does, also when the
+  window comes back to the applied one.
+- Closing the panel reverts (the base plays again) and keeps the panel's settings and roll.
+  Closing the window with the panel open removes the overlay and closes the panel, so a
+  reopened editor shows what plays. Closing the plugin's editor (its GUI) with the panel open,
+  or a failed frame that drops the panel, restores the song's patterns too: the instance keeps
+  a list of the patterns it sent unsaved and sends the document's again
+  (`OrbParams::restore_unsaved`, from `EditorApp::editor_closed`, the failed frame and the next
+  opening for what a full queue refused).
+- A new song (File > New, Open, a plugin's state or song load) closes the panel: no overlay of
+  the old song reaches the new one.
+
+**How it reaches the engine** (the mechanism). The song model never holds an overlay: the
+link's pattern mirror (what Save, Export, the plugin's state and its clip export write) keeps
+the base. The overlay goes to the engine as a whole-pattern command (msg 41 sub 44's
+`Command::Pattern`) by `Link::send_unsaved_pattern`, which uses `Port::send_unsaved`: the
+native player and the web's worklet send it as any command, and the plugin's port sends it to
+the engine without its state's copy (`OrbParams::edit_unsaved`, not `edit`). The editor keeps
+what it sent (the pattern, the bytes, the link's `pattern_rev`). `App::randomizer_sync` runs
+every frame after the windows: it sends the overlay when it changed or when `pattern_rev` moved
+(it moves on every write of the mirror, a panel step or header edit, a song loaded or shown,
+and a new player generation: the engine may then hold another copy), and sends the mirror's
+base back where an overlay was sent and no longer plays. A send waits while older commands wait
+in the link's backlog or the pattern waits as an unplayed Undo's, so the engine never takes an
+older copy after a newer one. So right after Edit > Undo of the window's pattern while the row
+plays another one (`Link::set_pattern_unplayed`), the overlay is not heard until the engine
+leaves the pattern it plays. A send sets no new follow mark (`Link::mark`): a pattern carries
+none of the values the panel takes from the engine, so a slider's drag does not hold the
+panel's following back (on the web the worklet's count of unapplied commands still includes
+it, a few milliseconds). The modified flag changes only on Apply.
+
+**Settings.** The panel's settings (the highlighted rows, Random or Alter, the amounts) are
+kept per window in the settings file, as the tables `randomizer_303_1` and `randomizer_303_2`
+(`mode`, `notes`, `rows`, `note`, `accent`, `slide`; absent while they are the defaults:
+Random, the Minor scale, Accent and Slide highlighted, Note 100%, Accent and Slide 25%), not
+in the song. They are written when the mouse is let go. The roll is not kept: each run starts
+with a new one.
 
 ## 24. The 808 pattern editor (task-280)
 
@@ -2875,6 +3027,8 @@ the keyboard are the standalone app's. What differs:
   playing.
 - **Options > Audio Output...** is absent: the page plays through the browser's output, at
   44100 Hz in an AudioWorklet. The browser starts the sound at the first click or key press.
+- **Options > MIDI Input...** and **Help > Standard MIDI Mapping...** are absent: the page has
+  no MIDI input (task-373; `docs/web.md` section 6).
 - **Closing.** There is no Quit and no unsaved-changes prompt of the app's own: while the song
   has unsaved changes the browser asks before the page is closed or reloaded (its own question).
 - **Shortcuts.** The page takes Ctrl/Cmd+O, S, I, Z, D, E, F, G and L from the browser while it
@@ -2888,7 +3042,379 @@ the keyboard are the standalone app's. What differs:
   message and the stack to the browser's console; there is no crash log file.
 - The title of the browser tab is `<song> - OpenRB-338` (`<song>* - OpenRB-338` when modified), not the native window's title (task-326).
 
-## 27. ReBorn: the panel with a grid editor per row (this fork's addition, not upstream's)
+## 27. ReBirth 1.x's panel in the classic skin (task-368)
+
+The classic skin draws a mod whose INFO name starts with `(1.x)` (the user's 1.x mods, docs/rbm.md
+17.2) with ReBirth 1.x's panel instead of 2.0's: `skin::classic::is_1x`, `ClassicSkin::of_kit`,
+the table `assets/ui/classic_1x.tsv`. Every other kit, and the modern skin, are unchanged.
+
+### 27.1 The layout, from ReBirth 1.5's exe [C unless marked]
+
+Read in the user's IDA database of ReBirth 1.5's `ReBirth.exe` (docs/rbm.md 17.1), which keeps
+its RTTI class names. A parent view places each child in its layout method with `sub_425540(x,
+y, w, h)` on the child at `this + offset` (the argument order checked in the pushes); the
+constructors give each child's bitmap id and frame count. The user's screenshot of ReBirth 1.x
+(`ida/ref/rebirth-1x-panel.png`, outside git, about 2x) agrees with the panel composed from
+`(1.x) AabArpRb` everywhere (overlaid, mean |difference| 5 to 13 per section on that lossy
+capture, no element out of place; the differences are the song's state).
+
+**The panel** (`REBIRTH`, layout `sub_40A0B0`) is **624 x 395**: three rows, no 909.
+
+| View | Place (x, y, w, h) | 2.0 |
+|---|---|---|
+| wood (12062) | (0, 0, 16, 395), (608, 0, 16, 395) | 510 high |
+| transport (12057) | (16, 0, 592, 50) | same |
+| pattern sections (12058), focus bars (12068) | (16, 50 + 115r, 70, 115), (86, 50 + 115r, 4, 115), r = 0..2 | four rows |
+| 303s (12500), 808 (12520) | (90, 50 / 165, 366, 115), (90, 280, 366, 115) | same; no 909 |
+| mixer channels (12060) | (456, 50 + 115c, 70, 115), c = 0..2 | four |
+| master (12061) | (526, 50, 82, 83) | 98 high |
+| PCF (12064) | (526, 133, 82, 104) | (526, 148, 82, 111) |
+| delay (12063) | (526, 237, 82, 93) | y 259 |
+| dist (12065) | (526, 330, 82, 65) | y 352; then the compressor |
+
+The effects column is MASTER, PCF, DELAY, DIST, top to bottom.
+
+**The sections**, each place relative to its section, then in panel pixels:
+- **Transport** (`TRANSPORT_VIEW`, ctor `sub_409080`, layout `sub_409880`): the MIDI LED (12041,
+  3 frames) at (3, 10) and the Sync LED at (3, 31): panel (19, 10) and (19, 31) (2.0: (90, 2) and
+  (55, 2)); which is MIDI and which Sync is the screenshot's labels [C: screenshot]. Tempo
+  (44, 27, 27, 16) with its arrows at (73, 26) and (73, 35), the mode switch 12016 (161, 2, 26,
+  19), Loop 12551 (315, 2, 18, 22), Play .. Record 12559 .. 12563 (96 + 32i, 21, 33, 25), Bar
+  (271, 27), loop start (329, 27), loop length (372, 27): 2.0's places. **No shuffle knob.**
+- **Pattern section** (`PATTERN_VIEW`, ctor `sub_407BF0`, layout `sub_407F60`): grid 12554 (1, 19,
+  68, 40), banks 12555 (1, 58, 68, 30), the on/off button 12556 (4, 4, 13, 14), as 2.0; the steps
+  display (36, 94, 19, 16) and its arrows (56, 93) and (56, 102), one pixel higher than 2.0's
+  (panel (52, 144 + 115r)). **No shuffle button.**
+- **303** (`TB303_VIEW`, layout `sub_402890`): every place equals 2.0's.
+- **808** (`TR808N_VIEW`, ctor `sub_41BAA0`, layout `sub_41C610`): every knob, switch and the
+  selector 12525 (306, 41, 29, 30; 12 frames, span 40) as 2.0's; the steps' LEDs from (16, 91),
+  16 px apart (`sub_41CA40`, `sub_41C930`). The mouse (`sub_41CE60`): a step is `(x - 16) / 16`
+  for y from 91 to the section's bottom (`sub_41CC00`: 24 px, 2.0's 17), the legend and the upper
+  labels as 2.0's (`sub_41CC50`, `sub_41C950`).
+- **Mixer channel** (`MIXER_INPUT_VIEW`, ctor `sub_407250`, layout `sub_407610`): mute 12550 (3,
+  4), meter 12558 (51, 4), pan (10, 25), level fader 12032 / 12031 (10, 59, w, 54), as 2.0; the
+  DIST and PCF switches 12040 at (42, 25) and (42, 44), the delay send at (42, 78) (2.0: 19, 37
+  and 79). **No COMP switch.**
+- **Master** (`MASTER_VIEW`, ctor `sub_4080E0`, layout `sub_408350`): meters 12557 (16, 24, 15, 56)
+  and (50, 24), the fader (33, 25, 15, 54), as 2.0. **No COMP switch.**
+- **PCF** (`PCF_VIEW`, ctor `sub_4126A0`, its children place themselves through `sub_428D70` /
+  `sub_428DA0`): the on button `ON_BUTTON` (3, 2, 16, 16), the meter `PCF_PEAK_METER` (64, 2, 13,
+  16), the pattern display `LED_NUMBER_VIEW` at (10, 21) (layout `sub_429180`: digits at (0, 1),
+  9 per digit, the arrows at (9n + 1, 0) and (9n + 1, 9)), the mode `P_SWITCH` (49, 21, 9, h),
+  the four faders `P_SLIDER` (`sub_412210`, 12030 / 12031) at (4 + 19i, 51) **16 x 43** (2.0's
+  are 15 x 45): the travel is 43 - 11 = 32 [G: the slider's drag of 1.5 was not read; 2.0's rule
+  `k = 10000 / travel` is kept].
+- **Delay** (`DELAY_VIEW`, ctor `sub_408480`, layout `sub_4088C0`): every child at 2.0's offset
+  (on (3, 3), meter (64, 3), steps (9, 23), arrows (29, 22 / 31), the triplet switch 12017 (49, 22),
+  PAN (12, 58), F.BACK (53, 58)); the section is 22 px higher.
+- **Dist** (`DIST_VIEW`, ctor `sub_408C60`, layout `sub_408ED0`): on (3, 3), meter (64, 3), and
+  **one knob, AMOUNT**, at (31, 27) (panel (557, 357)). **No SHAPE.**
+
+**Obfuscated arguments.** A few layout arguments are computed from globals that are zero in the
+file and set at run time (copy protection): the pattern on/off button's x (`dword_46C50C`,
+0x407FC2), the mixer fader's width (0x4076C6 ..), the 808's BD level and decay x (`dword_46BD24`,
+`sub_41C610`), the 303's Slide x (`dword_46C2F4`, `sub_402890`), the dist meter's x
+(`dword_49E588`, 0x408F19) and the PCF mode switch's height (`dword_49DC30`, `sub_412310`). Each
+is taken as 2.0's value (4, 15, 36, 299, 64, 18), not read from 1.5 [G: 2.0's values, checked
+against the user's 1.x screenshot by the overlay, where nothing is out of place].
+
+**Not drawn.** 12553 (836 x 58) has no reference in the code. The logo keeps 2.0's click area
+(the startup sound) [G: 1.5's own handling not traced].
+
+### 27.2 The bitmaps
+
+A 1.x mod's bitmaps are drawn as they are, unscaled (27.5): the 1.x mods of the user's
+collection were reconverted from their `.exe`s at the exe's own sizes (docs/rbm.md 17.3; an
+earlier conversion had stretched eight of them to 2.0's sizes). A bitmap a 1.x mod lacks falls
+back to the built-in (2.0) one, as for any mod. `bitmaps::compose_sized` draws the panel at
+624N x 395N.
+
+### 27.3 What 1.x lacks (decision pending: task-370)
+
+The 909, the compressor (the effects section, the mixer's and the master's COMP switches), the
+shuffle (the transport knob and the pattern buttons), the distortion's SHAPE and the fourth row
+are not in the table, so they are not drawn and take no clicks. As implemented for the user's
+review (option A of task-370): they keep playing from the song; their keyboard shortcuts work
+(section 22: a control a skin lacks keeps its keys); the Edit menu's 909 pattern editor still
+opens; View > Modern or a 2.0 mod shows them. Saving keeps them.
+
+### 27.4 The window
+
+The panel keeps its own aspect, 624:395: `View::fit_size` centers it in the window, the desk
+shows above and below it, and the backdrop lays the shadows around the 395-unit panel
+(`backdrop::paint` takes the skin's height). Two panels of two sizes crossfade as whole views
+(`paint_whole` in `app.rs`): the old view, its desk, shadows and panel, is drawn opaque and the
+new one over it at the fade's alpha, so the desk around the smaller panel fades with it and
+nothing pops at either end. This holds for View > Modern to Classic and back with a 1.x mod. A mod
+change is never faded: in Classic, between a 1.x and a 2.0 mod (task-376; task-368's review
+round had added a fade for it) or between two 2.0 mods, the panel changes at once.
+Two panels of one size fade as before: the modern panel, then the classic image over it. A plugin's
+editor has no classic skin.
+
+### 27.5 A bitmap of another size: 1.x draws it 1:1 [C]
+
+ReBirth 1.5 never scales a bitmap. It imports no `StretchBlt`; its one `StretchDIBits` (0x430722 in
+`sub_430370`, loading a bitmap into a memory DC) passes the bitmap's own width and height as both
+the source and the destination size; every draw is a `BitBlt` (`sub_430A30`, 0x430A6B) of a
+rectangle of that memory DC. What is drawn depends on the view's class:
+- **pictures** (the backgrounds, the fader tracks; `sub_4295C0` -> `sub_429D00`): the whole bitmap
+  at its own size at the view's corner;
+- **`PICT_BUTTON_VIEW3`** (ctor `sub_4285E0`: the on/off and trigger buttons, the arrows, the
+  transport buttons, the pattern on/off, the effects' on/off; draw `sub_4286D0` -> `sub_429BA0`):
+  2 frames, the cell from the bitmap's width (`(w + 1) / 2`), the frame at its own size: as 2.0;
+- **`PICT_SEQ_CONTROL`** and **`PEAK_METER_VIEW`** (ctor `sub_426E10` / `sub_428770`: the knobs,
+  the 808 selector, the Sync/MIDI LEDs, the meters; draw `sub_426F90`): the frame's cell and size
+  are the constructor's constants, not the bitmap's: frame k at `k * (w + 1)` across
+  (`sub_429780` with the source x `+68 + frame * (+64 + 1)`) or `k * (h + 16)` down
+  (`sub_429C00`, 0x429C1A `add dx, 10h`; a view is vertical when its constructor calls
+  `sub_426F30(1)`, as the master meters do), drawn `w` x `h`;
+- the **two-position switches** (`sub_427A80`, draw `sub_427900`): the cell is the view's width
+  plus one, the view's size drawn; the **displays** (`sub_41B480`, draw `sub_41B590`): digits
+  `pitch` apart, each from `frame * (pitch + 1)` (`sub_429B60`), 9 x 16; the 808's step LEDs
+  (`sub_41CA40`): `sub_429B60(12524, ..., 11, 5, step / 4)`; the pattern grid and bank row
+  (`sub_4289A0` -> `sub_429C50`): frame k at `k * (h + 16)`, `w` x `h`;
+- **`VSLIDER`** (the faders): the track's and the handle's sizes are read from their bitmaps
+  (`sub_427D70`) [G: the handle's travel from them was not followed through].
+
+So a knob strip of another size is cut at the standard cell (a 1705 x 30 12507 keeps cells of
+31), a background or a button is drawn whole at its own size and may overlap its neighbors, and
+nothing is stretched. A rectangle past the bitmap's edge is left as it was [G: what `BitBlt`
+reads outside a memory DC's bitmap was not checked]. orb draws the 1.x table's rows of the
+fixed classes with `fixed=1` (`bitmaps::Op::fixed`: cell `w + 1` or `h + 16`, size `w` x `h`)
+and everything else as the 2.0 skin does, which for pictures and buttons is the same rule.
+ReBirth 2.0's `CBitmapSequence` takes the cell from the bitmap's size instead (section 21), so
+the 2.0 table is unchanged.
+
+Tests: `crates/orb-ui/tests/classic_1x.rs` (the table against 2.0's: only what 1.x lacks is gone
+and only the places above moved; the places read in the exe; a `(1.x)` mod's skin and bitmaps
+unscaled; a 2.0 mod of the same files unchanged; nothing under 2.0's SHAPE knob; the fixed cells
+and which rows have them);
+`classic.rs`'s gated `every_thirdparty_mod_composes` composes the 59 + 1 1.x mods of the user's
+collection at 624 x 395 (395 mods, 2026-12-04).
+
+## 28. The original's Edit menu, surveyed against orb (task-381)
+
+Every item of the original's Edit menu in pattern mode and in song mode, read in `Rebirth.exe`
+and `ReBirth.dll` (headless copies of the IDA databases, read only; the menu text from the exe's
+resource), then compared with orb's Edit menu (section 18). What to do about each difference is
+the user's decision, task-382. Section 12 has the menu's other items; the song-mode Initialize
+commands are section 12's "The Edit menu in song mode" (task-306), not repeated here.
+
+### 28.1 The items [C]
+
+The menu resource `SMNU` 128, its Edit menu at file offset 0x181092 of the exe. Each item is
+written `text#key=id?help`, as `Cut#X=301?101000`: `#X` is the shortcut Ctrl+X, the number after
+`=` the command id, the one after `?` the help string id (not used here):
+
+| Id | Resource text | Pattern mode | Song mode | Shortcut |
+|---|---|---|---|---|
+| 301 | Cut | Cut Pattern | Cut Loop | Ctrl+X |
+| 302 | Copy | Copy Pattern | Copy Loop | Ctrl+C |
+| 303 | Paste | Paste Pattern | Paste at Song Position | Ctrl+V |
+| 304 | Paste Replace | Paste Replace | Paste Replace at Song Position | |
+| 305 | Clear | Clear Pattern | Clear | |
+| 306 | Initialize Loop from Pattern Mode | (same) | (same) | |
+| 307 | Initialize Song from Pattern Mode | (same) | (same) | |
+| 308 | Copy Touched Controls to Loop | (same) | (same) | Ctrl+L |
+| 309 | Copy Touched Controls to Song | (same) | (same) | Ctrl+T |
+| 310 | Shift Pattern Left | (same) | (same) | Ctrl+J |
+| 311 | Shift Pattern Right | (same) | (same) | Ctrl+K |
+| 312 | Shift Drum Left | (same) | (same) | |
+| 313 | Shift Drum Right | (same) | (same) | |
+| 314 | Transpose... | (same) | (same) | |
+| 315 | Randomize Pattern | (same) | (same) | |
+| 316 | Randomize Accents etc. | (same) | (same) | Ctrl+R |
+| 317 | Randomize Drum | (same) | (same) | |
+| 318 | Randomize Pitches | (same) | (same) | |
+| 319 | Alter Pattern | (same) | (same) | Ctrl+Y |
+| 320 | Alter Drum | (same) | (same) | |
+| 321 | Alter Pitches | (same) | (same) | |
+| 322 | Alter Accents etc. | (same) | (same) | Ctrl+U |
+| 323 | Vintage ReBirth Synth Sound | (same) | (same) | |
+| 324 | Preferences... | (same) | (same) | |
+
+Separators follow 305, 309, 314, 322 and 323. The names of 301..305 come from the exe's string
+group 400128: 50..53 (Cut, Copy, Paste, Clear Pattern), 54..57 (the four song-mode names), 66
+("Clear"), and 62..66 (plain Cut, Copy, Paste, Paste Replace, Clear). The screenshots are
+`docs/test_machine/menu_edit.png` (pattern mode, a 303 focused) and `menu_edit_song.png`.
+
+### 28.2 When an item is enabled [C]
+
+The song window's menu update `sub_42BC83` (vtable 0x4BBFD4) enables:
+- **always**: 323 Vintage, with its check mark (0x42BF1A).
+- **song mode** (window byte `+0x1060`, 0x42BF24): 301 and 302 (0x42BF43, 0x42BF59); 303 and 304
+  when the clipboard holds the song-mode marker (`sub_42B216`, below; 0x42BF76, 0x42BF93); 305 is
+  only renamed and stays disabled (`sub_470BE3`, 0x42BFA5); 306 and 307 (0x42BFB4, 0x42BFC3); 308
+  and 309 with record on (`+0x1062`, 0x42BFDA, 0x42BFF1). 310..322 stay disabled.
+- **pattern mode**, by the focused row (`+0x8C`, 1..4, the switch at 0x42C01F): 301, 302 and 305
+  always; 303 when the clipboard holds a pattern of the focused row's device; 304 never (no call
+  enables it). With a 303 focused (rows 1, 2): 310, 311, 314, 315, 316, 318, 319, 321, 322
+  (0x42C08F..0x42C107). With the 808 or the 909 focused (rows 3, 4): 310, 311, 312, 313, 315,
+  317, 319, 320 (0x42C17A..0x42C1E3). 306..309 stay disabled.
+
+With no song window the application's update `sub_40B977` names 301..305 Cut, Copy, Paste, Paste
+Replace and Clear, disabled (0x40BCF8..0x40BD50), and enables 324 Preferences (0x40BCE2).
+
+**The clipboard** is ReBirth's own, in memory, not the system's (the exe imports no clipboard
+function): one object at the application's `+0x390` (`sub_46BC64`; set by `sub_46BC78`, emptied
+by `sub_46BC99`) that starts with a four-character type: `TBPT` (a 303 pattern, the same type for
+both 303s, so a 303 pattern pastes into either 303), `80PT`, `90PT`, or `SONG` (the song-mode
+marker). `sub_42B216` compares that type with the focused row's (`sub_46BB1B`, a `strcmp`). A
+pattern on it is 5 bytes of header then the pattern's bytes: the shuffle flag, the length and the
+16 steps (`sub_421296` for a 303, `sub_421F9B` for the 808, `sub_4228CA` for the 909; read back
+by `sub_421372`, `sub_421FFF`, `sub_422957`). Copying a loop replaces the pattern on it.
+
+### 28.3 What each item does [C unless marked]
+
+The command handler is `sub_42C204` (the vtable slot before the update). Every edit of a pattern
+acts on the **focused row's current pattern** (the 303's `+1277` through `sub_43E9E1`, the 808's
+`sub_441C37`, the 909's `sub_445BF6`) and ends with the row's whole-pattern message (303 msg 44
+`sub_43F617`, 808 msg 61 `sub_443257`, 909 msg 78 `sub_4471C5`; `docs/song_load.md` section
+4.10) and `sub_42590B` (the song is marked modified), unless noted. Nothing has an undo.
+
+**Pattern mode, 301..305** (the switch at 0x42C6BE):
+- **Cut Pattern** (`sub_42BA21`): Copy Pattern, then Clear Pattern.
+- **Copy Pattern** (`sub_42B48D`): empties the clipboard and puts the pattern on it with the
+  row's type. The song is not marked modified.
+- **Paste Pattern** (`sub_42B319`): when the clipboard's type is the focused row's, the whole
+  pattern is written (the shuffle flag and the length too) and sent; the song is marked modified
+  in any case (0x42B479).
+- **Clear Pattern** (`sub_42B928`, only outside song mode, 0x42B936): every step cleared, the
+  header kept: a 303 step becomes note 0, no slide, accent, up or down, rest on (`sub_43CB97` →
+  `sub_43CB1A`; the 303 panel's Clear button `sub_43F5F5` calls the same), an 808 or 909 step all
+  zeros (`sub_44092A`, `sub_444310`).
+
+**Song mode, 301..309** (the switch at 0x42C3C6; 305 has no case):
+- **Copy Loop** (`sub_42B714`): with record on, turns record off (`sub_429D39(2, 0)`); sends
+  song msg 24 and reads the reply, throwing `XOutOfSequencerEvents` on a `K` (0x42B7C2); then
+  the clipboard gets the 5-byte `SONG` marker. Not marked modified.
+- **Cut Loop**: Copy Loop, then song msg 25 (0x42C3ED), marked modified.
+- **Paste at Song Position**: record off as above, song msg 26 (0x42C469), the `K` check,
+  marked modified.
+- **Paste Replace at Song Position**: song msg 27 (0x42C500), the `K` check, marked modified;
+  record is not turned off.
+- **ReBirth.dll does nothing for msgs 24..27.** The song handler's table sends all four to
+  0x10012371 (table entries 0x10151DCC..0x10151DD8), which only copies the message into a reply
+  `[78, slot, message]` and sends it back (`sub_1001D690`, 0x100123BD). No track is read or
+  changed, so in 2.01 these four commands copy, cut and paste nothing: what is left of them is
+  record off, the modified mark and the clipboard's pattern replaced by the marker
+  ([OB-30](original_bugs.md); [G]: not observed on the test machine).
+- **Initialize Loop / Song from Pattern Mode** (306, 307): section 12 and `docs/song_load.md`
+  section 14.
+- **Copy Touched Controls to Loop** (308): with record on, song msg 31 (0x42C61F); **to Song**
+  (309): msg 30 (0x42C65B); each marked modified. In the DLL, msg 30 (`sub_1001FEB0`) runs
+  `sub_1001FFE0(track, 0, 0x7FFFFFFF)` on every track, msg 31 (`sub_100201E0`) first inserts each
+  track's state at the loop end (`sub_10020350`) and then `sub_1001FFE0(track, loopStart,
+  loopEnd)`; both then merge every track at the position and reset its applied pointer.
+  `sub_1001FFE0` removes, in the range, the events of the controllers whose byte in the track's
+  table at `+4 + ctrl` is set, and inserts each such controller's value at the position (the
+  recording state built by `sub_100151F0`) at the range start (`sub_10014750`). So each control
+  touched while recording keeps its current value over the loop (the song) [C for the calls;
+  G: that the `+4` table holds the controls touched in this recording, where it is set and
+  cleared was not read].
+
+**Pattern mode, 310..322**, by the focused row (the switches at 0x42C7B5, 0x42C987, 0x42CB7A).
+A 303 step is 6 bytes (note 0..12, slide, accent, up, down, rest); a drum step is 12 lanes, one
+byte each (`rbs::TR808_COLUMNS`, `TR909_COLUMNS`; lane 0 the accent). "All 16 steps" means the
+length is not looked at.
+- **Shift Pattern Left / Right**: every step moves one step earlier / later, rotating over all
+  16 steps (303: `sub_43D14F` with 0 / 1 on a copy, whole 6-byte steps; 808: `sub_440985` /
+  `sub_4409BE`, 909: `sub_4444B5` / `sub_4444EE`, each lane in turn, `sub_4408AC` / `sub_44082F`
+  and the 909's `sub_444437` / `sub_4443BA`).
+- **Shift Drum Left / Right** (808, 909): the same rotation of the **selected instrument's lane**
+  only (the panel's instrument selector: the 808's `+52`, `sub_441B56` / `sub_441B78`; the 909's
+  `+54`, `sub_445B40` / `sub_445B62`).
+- **Transpose...** (303): the modal dialog `CTransposeDialog` (`sub_448718` → `sub_448400`,
+  layout resource 303): the title "Transpose", a text field "Semitones" holding "0" (at most 3
+  characters [G: the 3 passed to `sub_47D079`; the read buffer is 4 bytes]), OK, Cancel and
+  Help. OK (`sub_44866D`) reads the field with `atoi` and stores the result's **low byte**
+  (`mov [ecx], al`, 0x4486B1); a signed byte outside -12..12 shows the alert
+  500128005 "Please enter a transpose amount between -12 and 12." and keeps the dialog open.
+  Cancel stores 0. `sub_448718` then returns true whatever the answer (it tests the pointer, not
+  the value, 0x448794), so the handler always transposes (`sub_43D224`) and sends: Cancel writes
+  the unchanged pattern and marks the song modified, and "256" transposes by 0, "268" by 12
+  ([OB-31](original_bugs.md)). The transpose, on every step, rests too: note + amount; above 12
+  it takes 12 off and clears Down, or else sets Up; below 0 it adds 12 and clears Up, or else
+  sets Down. A note already up an octave that goes past 12 wraps down an octave (the Up flag is
+  already set), and likewise at the bottom.
+- **Randomize Pitches** (303, `sub_43CBFB`): every step's note uniform in 0..12.
+- **Randomize Accents etc.** (303, `sub_43CCB4`): every step's slide, accent and rest each 0 or 1
+  at 1/2; a roll 0..6 sets Up on 1 and Down on 2 (each at 1/7, never both).
+- **Randomize Pattern**: 303: Pitches then Accents (`sub_43CBE0`). 808 (`sub_440ACE` →
+  `sub_4409F7` per lane) and 909 (`sub_444654` → `sub_444527`): per lane a density `d =
+  r(14) + 1` (1..15), then each step is on when `r(d) == 0`. The 808 writes 1; the 909 writes
+  `r(1) + 1` (a soft or a loud hit, never a flam), and its lanes 3, 4, 5, 10 and 11 (the toms,
+  crash and ride) take `d * 4`. Lane 0 (the accent) is randomized as the others, and the 909's
+  hi-hat exclusion of its step buttons (`sub_447153`) is not applied.
+- **Randomize Drum** (808, 909): the same for the selected lane only (`sub_441BEA`,
+  `sub_445BD4`).
+- **Alter Pitches** (303, `sub_43CDB3`): 2 x 15 tries; each at 1/2 picks `v = r(14)`, `u =
+  r(15 - v)` and swaps the notes of steps `u` and `u + v` (`sub_43CE89` swaps one byte).
+- **Alter Accents etc.** (303, `sub_43CEAB`): 2 x 15 rounds; in each, for each of slide, accent,
+  up, down and rest in turn, at 1/2 two steps `r(15)`, `r(15)` are picked and, when they differ,
+  that flag is swapped between them.
+- **Alter Pattern**: 303: Alter Pitches then Alter Accents (`sub_43CD98`). 808 (`sub_440BBE` →
+  `sub_440B07`) and 909 (`sub_444744` → `sub_44468D`): for every lane, two tries of swapping the
+  lane's bytes of two steps `r(15)`, `r(15)` when they differ.
+- **Alter Drum** (808, 909): the lane swap three times on the selected lane (`sub_441B9A`,
+  `sub_445B84`).
+
+`r(n)` is a 16-bit LCG, one per device class (303 `sub_43CC49` with state 0x4DE070, 808
+`sub_440A63` with 0x4DE074, 909 `sub_4445E9` with 0x4DE078): `w = 13709 * w + 13849` (mod 2^16),
+then `w / (65536 / (n + 1) + 1)` (integer division), so 0..n. Each state is seeded once, at its
+first use, from `sub_48D5C4` (6 x a timer value / 100) [G: the timer is the system's clock].
+
+**Both modes**: **Vintage ReBirth Synth Sound** (323) is section 12. **Preferences...** (324) is
+handled by the application, not the song window (no case in `sub_42C204`); its dialog is
+`docs/test_machine.md` section 5.
+
+**Only the song window handles these ids.** `sub_42C204` is the only caller of the pattern
+functions above (`sub_42B319`, `sub_42B48D`, `sub_42B928`, `sub_42BA21`, `sub_42B714`,
+`sub_43D14F`, `sub_448718`), and a byte search of the whole exe for `push 12Dh`, `push 12Fh`,
+`push 136h` and `sub eax, 12Dh` finds them only in `sub_42BC83`, `sub_42C204` and the
+application's `sub_40B977`, plus two dialog layout ids (0x43B259: the Song Information dialog's
+301; 0x448421: the Transpose dialog's 303). The
+303, 808 and 909 views have no handler of their own: the device the commands act on is chosen
+by the song window's focused row.
+
+### 28.4 Against orb
+
+Status: **exact** (the same behavior, nothing added or left out), **different** (how, also
+when orb only adds something, such as an Undo), **missing**, **orb-only**. "orb" is the
+standalone app; the web page (section 26) has the same Edit menu, but its Cut and Copy are the
+browser's clipboard events and its Paste Pattern pastes only what was copied in the page (a page
+cannot read the clipboard unasked); the plugin's Edit menu (section 20) has every pattern item,
+no Initialize items and no shortcut texts, and its Paste reads the system clipboard itself
+(section 16). The last column is the item's number in the decision task-382.
+
+| Item | Mode | Original | orb | Status | task-382 |
+|---|---|---|---|---|---|
+| Cut Pattern (Ctrl+X) | pattern | Copy, then Clear; in-app clipboard | the same edit; system clipboard (JSON, section 16; on the web the browser's cut event); target editor first; also in song mode; Undo | different (decided: task-287, task-290) | 1 |
+| Copy Pattern (Ctrl+C) | pattern | to the in-app clipboard; not modified | to the system clipboard (on the web the browser's copy event, and the page keeps its own copy); not modified | different (decided) | 2 |
+| Paste Pattern (Ctrl+V) | pattern | enabled only for the focused device's clipboard type; whole pattern; always modified | enabled with a song; wrong text refused with a message; whole pattern; no change, not modified; on the web only what was copied in the page | different | 3 |
+| Paste Replace | pattern | always disabled | none | exact | 4 |
+| Clear Pattern | pattern | steps cleared, header kept; modified | the same bytes; Undo; an empty pattern not rewritten nor marked modified | different | 5 |
+| Cut Loop (Ctrl+X) | song | record off, msgs 24 and 25: nothing happens in the DLL (OB-30); modified | Cut Pattern (pattern command) | different | 6 |
+| Copy Loop (Ctrl+C) | song | record off, msg 24: nothing (OB-30) | Copy Pattern | different | 7 |
+| Paste at Song Position (Ctrl+V) | song | record off, msg 26: nothing (OB-30); modified | Paste Pattern | different | 8 |
+| Paste Replace at Song Position | song | msg 27: nothing (OB-30); modified | none | different | 9 |
+| Clear | song | disabled | Clear Pattern | different | 10 |
+| Initialize Loop / Song from Pattern Mode | song | msgs 29 / 28 (task-306) | the same; orb's Undo (the user's change, 2026-11-25); not in the plugin (no song mode) | different (decided) | 11 |
+| Copy Touched Controls to Loop / Song (Ctrl+L / T) | song, record on | msgs 31 / 30 | none (not modelled); orb's Ctrl/Cmd+L is the file browser's path field | missing | 12 |
+| Shift Pattern Left / Right (Ctrl+J / K) | pattern | rotate all 16 steps | only the pattern editors' Shift, within the length | missing; different | 13 |
+| Shift Drum Left / Right | pattern, 808, 909 | rotate the selected lane | none | missing | 14 |
+| Transpose... | pattern, 303 | dialog, -12..12, octave flags carried; OB-31 | only the 303 editors' one-semitone buttons, wrapping in 13 rows, flags kept | missing; different | 15 |
+| Randomize Pattern / Accents etc. (Ctrl+R) / Pitches | pattern, 303 | as 28.3 | none | missing | 16 |
+| Randomize Pattern / Drum | pattern, 808, 909 | as 28.3 | none | missing | 17 |
+| Alter Pattern (Ctrl+Y) / Pitches / Accents etc. (Ctrl+U) | pattern, 303 | as 28.3 | none | missing | 18 |
+| Alter Pattern (Ctrl+Y) / Drum | pattern, 808, 909 | as 28.3 | none | missing | 19 |
+| Vintage ReBirth Synth Sound | both | Edit menu | Options menu | different (decided: task-047) | 20 |
+| Preferences... | both | the Preferences dialog | no dialog: Options > Play Mod Startup Sound, Audio Output..., MIDI Input... | different | 21 |
+| Undo (Ctrl/Cmd+Z) | both | none (no undo in the exe) | one level (section 18) | orb-only | 22 |
+| Duplicate Pattern (Ctrl/Cmd+D) | both | none | section 18 | orb-only | 22 |
+| 303-1, 303-2, 808, 909 Pattern Editor... (Ctrl/Cmd+E) | both | none | sections 23..25 | orb-only | 22 |
+
+## 29. ReBorn: the panel with a grid editor per row (this fork's addition, not upstream's)
 
 ReBorn is a fourth look beside Classic, Modern and Photo, chosen in View > ReBorn (the
 standalone app, `theme = "reborn"`) or in the plugin editor's View menu (Photo or ReBorn,
