@@ -27,10 +27,20 @@
 //! line can be 12, 14 or 15 steps long against the drums' 16, turning around after their least
 //! common multiple of steps.
 //!
-//! [`build`] makes the song from the patterns and the options (no randomness: the caller picks
-//! the patterns); [`App`](crate::app::App) picks them, from the library or the generator.
+//! Knob rides (this fork's addition): on top of the form's own fades and 303-1 filter sweeps,
+//! the mix gets rides learned per style from the knob movements recorded in the collection's
+//! songs (Generate menu style, `Style::rides`): cutoff, resonance, env mod, decay and accent,
+//! drum knobs, pans, delay sends and the effects, each with the style's chance, length, shape,
+//! depth and place in a song. Knob rides: Off, Some (the default) or Lots in the window.
+//!
+//! [`build`] makes the song from the patterns and the options (the caller picks the patterns;
+//! the rides are drawn with the caller's random generator); [`App`](crate::app::App) picks them,
+//! from the library or the generator.
 
 use std::collections::BTreeMap;
+
+use crate::random303::Rng;
+use crate::stylegen::{Ride, RidePlace, RideShape};
 
 /// Positions are 32nd notes (`rbs::Event::pos`): 32 to the bar.
 pub const BAR: u32 = 32;
@@ -82,6 +92,18 @@ pub enum Poly {
     Steps(u8),
 }
 
+/// How many learned knob rides a DJ mix gets (this fork's addition, [`add_learned_rides`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Rides {
+    /// Only the form's own fades and filter sweeps.
+    Off,
+    /// Each control with the style's chance of riding it, once or twice, at most 8 rides.
+    #[default]
+    Some,
+    /// More controls, more often, up to 4 rides each, at most 24.
+    Lots,
+}
+
 /// The options of Generate > DJ Mix...
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -90,6 +112,7 @@ pub struct Options {
     /// The short form: main sections of 16 bars instead of 32, no groove section.
     pub short: bool,
     pub poly: Poly,
+    pub rides: Rides,
 }
 
 impl Default for Options {
@@ -98,6 +121,7 @@ impl Default for Options {
             intro: 16,
             short: false,
             poly: Poly::None,
+            rides: Rides::Some,
         }
     }
 }
@@ -261,6 +285,25 @@ const CUTOFF: u8 = 3;
 
 /// The plan of the song: its sections and its tracks (`rbs::Event`s by track), the last bar.
 pub fn arrange(o: &Options, sound: &Sound) -> (Vec<Section>, [Vec<rbs::Event>; 9], u32) {
+    let (sections, tl, end) = plan(o, sound);
+    (sections, tl.sorted(), end)
+}
+
+/// [`arrange`] with the learned rides of a style on top ([`add_learned_rides`]); `base` gives a
+/// control's value in the song's sound (`None`: leave it alone).
+pub fn arrange_with_rides(
+    o: &Options,
+    sound: &Sound,
+    rides: &[Ride],
+    base: &dyn Fn(u8, u8) -> Option<u8>,
+    rng: &mut Rng,
+) -> (Vec<Section>, [Vec<rbs::Event>; 9], u32) {
+    let (sections, mut tl, end) = plan(o, sound);
+    add_learned_rides(&mut tl, &sections, o.rides, rides, base, rng);
+    (sections, tl.sorted(), end)
+}
+
+fn plan(o: &Options, sound: &Sound) -> (Vec<Section>, Tl, u32) {
     use slot::*;
     let mut tl = Tl::default();
     let mut sections = Vec::new();
@@ -392,13 +435,300 @@ pub fn arrange(o: &Options, sound: &Sound) -> (Vec<Section>, [Vec<rbs::Event>; 9
     bar += 24;
     // the end: silence
     tl.pat(3, bar, SILENT);
-    (sections, tl.sorted(), bar)
+    (sections, tl, bar)
+}
+
+// Learned knob rides (this fork's addition). The style's table (`Style::rides`, learned from the
+// recorded automation of the collection's songs) says which controls its songs ride, how often,
+// how long, in what shape, how deep and where; each ride here is drawn from it and laid in a
+// section of the mix that matches its place:
+//
+// - buildup: the Build-up, and the last 8 bars of the 303-1 fade-in, the groove and the breakdown,
+//   ending on the change (the knob snaps back on the downbeat after it);
+// - breakdown: the Break and the Breakdown;
+// - intro: the 303-1 fade-in (the drums-only intro stays steady for beat-matching);
+// - outro: the outro's first 16 bars (its last 8, the kick and clap lock, stay steady);
+// - anywhere: the Groove and the Main sections.
+//
+// A ride starts from the control's value in the song's sound and comes back to it when it ends.
+// Left alone: the mixer levels (the form fades them itself), the 303 Tune knobs (riding them
+// changes the key), an effect that is off, a device while it is silent, and 303-1's cutoff where
+// the form already sweeps it.
+
+/// Sections whose names [`plan`] gives them, for the rides' places.
+const FADE_IN: &str = "303-1 fades in";
+const GROOVE: &str = "Groove (303-2, 808 in)";
+const BUILD_UP: &str = "Build-up";
+const BREAK: &str = "Break (no bass drum)";
+const MAIN: &str = "Main";
+const BREAKDOWN: &str = "Breakdown";
+const MAIN_AGAIN: &str = "Main again";
+
+/// Where a ride of `place` may go: (first bar, bars, whether the ride ends on the window's end).
+fn ride_windows(sections: &[Section], place: RidePlace) -> Vec<(u32, u32, bool)> {
+    let find = |n: &str| sections.iter().find(|s| s.name == n);
+    let last8 = |s: &Section| (s.start + s.bars.saturating_sub(8), s.bars.min(8), true);
+    let mut out = Vec::new();
+    match place {
+        RidePlace::Buildup => {
+            out.extend(find(BUILD_UP).map(|s| (s.start, s.bars, true)));
+            out.extend(
+                [FADE_IN, GROOVE, BREAKDOWN]
+                    .into_iter()
+                    .filter_map(find)
+                    .map(last8),
+            );
+        }
+        RidePlace::Breakdown => {
+            out.extend(
+                [BREAK, BREAKDOWN]
+                    .into_iter()
+                    .filter_map(find)
+                    .map(|s| (s.start, s.bars, false)),
+            );
+        }
+        RidePlace::Intro => out.extend(find(FADE_IN).map(|s| (s.start, s.bars, false))),
+        RidePlace::Outro => {
+            out.extend(
+                sections
+                    .last()
+                    .filter(|s| s.name.starts_with("Outro"))
+                    .map(|s| (s.start, s.bars.saturating_sub(8), false)),
+            );
+        }
+        RidePlace::Anywhere => {
+            out.extend(
+                [GROOVE, MAIN, MAIN_AGAIN]
+                    .into_iter()
+                    .filter_map(find)
+                    .map(|s| (s.start, s.bars, false)),
+            );
+        }
+    }
+    out.retain(|w| w.1 > 0);
+    out
+}
+
+/// The 303 Tune controller: never ridden (it would change the key).
+const TUNE: u8 = 2;
+
+/// Whether a learned ride may touch `track`'s controller `ctrl` at all.
+fn rideable(track: u8, ctrl: u8) -> bool {
+    match track {
+        0 => (6..=29).contains(&ctrl) && matches!((ctrl - 6) % 6, 1 | 2), // pan, delay send
+        1 | 2 => (3..=7).contains(&ctrl),                                 // not the Tune knob
+        3 | 4 => ctrl >= 2,
+        5..=8 => ctrl >= 1,
+        _ => false,
+    }
+}
+
+/// The pattern row a control's device plays on (`None`: an effect, always there).
+fn row_of(track: u8, ctrl: u8) -> Option<usize> {
+    match track {
+        0 => Some(usize::from(ctrl.saturating_sub(6) / 6)),
+        1..=4 => Some(usize::from(track - 1)),
+        _ => None,
+    }
+}
+
+/// Whether row `row` plays a pattern (not the silent one) at bar `bar` in `tl`.
+fn plays(tl: &Tl, row: usize, bar: u32) -> bool {
+    tl.tracks[row + 1]
+        .iter()
+        .filter(|e| e.ctrl == 1 && e.pos <= bar * BAR)
+        .max_by_key(|e| e.pos)
+        .is_some_and(|e| e.value != SILENT)
+}
+
+/// The values of a ride of `shape` over `n + 1` points (0..=n) from the control's `base`, moving
+/// `depth` steps; a wobble goes up and down every `period` points.
+fn ride_values(shape: RideShape, base: u8, depth: u8, n: u32, period: u32) -> Vec<u8> {
+    let (b, d) = (i32::from(base), i32::from(depth));
+    let room_up = 127 - b;
+    let room_down = b;
+    let lin = |a: i32, z: i32, i: u32| a + (z - a) * i as i32 / n.max(1) as i32;
+    let tri = |a: i32, z: i32, i: u32| {
+        // a to z at the middle and back to a
+        let half = n.max(2) / 2;
+        if i <= half {
+            a + (z - a) * i as i32 / half as i32
+        } else {
+            z + (a - z) * (i - half) as i32 / (n - half).max(1) as i32
+        }
+    };
+    let shape = match shape {
+        // turn a ride round when the knob has no room for it
+        RideShape::Rise if room_up < d / 2 && room_down > room_up => RideShape::Fall,
+        RideShape::Fall if room_down < d / 2 && room_up > room_down => RideShape::Rise,
+        RideShape::RiseFall if room_up < d / 2 && room_down > room_up => RideShape::FallRise,
+        RideShape::FallRise if room_down < d / 2 && room_up > room_down => RideShape::RiseFall,
+        s => s,
+    };
+    (0..=n)
+        .map(|i| {
+            let v = match shape {
+                RideShape::Rise => lin(b, (b + d).min(127), i),
+                RideShape::Fall => lin(b, (b - d).max(0), i),
+                RideShape::RiseFall => tri(b, (b + d).min(127), i),
+                RideShape::FallRise => tri(b, (b - d).max(0), i),
+                RideShape::Wobble => {
+                    // a triangle wave around the base (moved inside the knob's range)
+                    let c = b.clamp(d / 2, 127 - d / 2);
+                    let p = period.max(2);
+                    let ph = i % p;
+                    let x = if ph < p / 2 {
+                        ph as i32 * 2 * d / p as i32
+                    } else {
+                        (p - ph) as i32 * 2 * d / p as i32
+                    };
+                    c - d / 2 + x
+                }
+            };
+            v.clamp(0, 127) as u8
+        })
+        .collect()
+}
+
+/// Lays the style's learned rides over the mix's tracks in `tl` (the comment above).
+fn add_learned_rides(
+    tl: &mut Tl,
+    sections: &[Section],
+    amount: Rides,
+    rides: &[Ride],
+    base: &dyn Fn(u8, u8) -> Option<u8>,
+    rng: &mut Rng,
+) {
+    let (cap, chance, most): (usize, fn(f64) -> f64, u32) = match amount {
+        Rides::Off => return,
+        Rides::Some => (8, |p| p, 2),
+        Rides::Lots => (24, |p| (p * 1.6 + 0.1).min(1.0), 4),
+    };
+    // where each control is already being moved: (track, ctrl) -> [first bar, end bar)
+    let mut busy: BTreeMap<(u8, u8), Vec<(u32, u32)>> = BTreeMap::new();
+    for s in sections {
+        if [FADE_IN, BUILD_UP, BREAKDOWN].contains(&s.name) {
+            busy.entry((1, CUTOFF))
+                .or_default()
+                .push((s.start, s.start + s.bars));
+        }
+    }
+    let mut made = 0;
+    for r in rides {
+        if made >= cap {
+            break;
+        }
+        let (track, ctrl) = (r.track, r.ctrl);
+        if !rideable(track, ctrl) || (matches!(track, 1 | 2) && ctrl == TUNE) {
+            continue;
+        }
+        let Some(b) = base(track, ctrl) else {
+            continue;
+        };
+        if !rng.chance(chance(r.songs)) {
+            continue;
+        }
+        let count = if amount == Rides::Lots {
+            r.per_song.clamp(1, most)
+        } else {
+            1 + u32::from(r.per_song >= 4)
+        };
+        for _ in 0..count {
+            if made >= cap {
+                break;
+            }
+            // a few tries to find a free place in a window of the drawn place
+            for _ in 0..6 {
+                let place = r.draw_place(rng);
+                let wins = ride_windows(sections, place);
+                if wins.is_empty() {
+                    continue;
+                }
+                let (ws, wl, at_end) = wins[rng.below(wins.len())];
+                let bars = r.draw_bars(rng).min(wl).max(1);
+                let start = if at_end {
+                    ws + wl - bars
+                } else {
+                    let align = bars.min(4);
+                    ws + align * rng.below(((wl - bars) / align + 1) as usize) as u32
+                };
+                let end = start + bars;
+                if row_of(track, ctrl).is_some_and(|row| !(start..end).all(|x| plays(tl, row, x))) {
+                    continue;
+                }
+                let spans = busy.entry((track, ctrl)).or_default();
+                if spans.iter().any(|&(a, z)| start < z && a < end) {
+                    continue;
+                }
+                spans.push((start, end));
+                let shape = r.draw_shape(rng);
+                let depth = r.draw_depth(rng);
+                // points every eighth note; a wobble's every sixteenth
+                let step = if shape == RideShape::Wobble { 2 } else { 4 };
+                let n = bars * BAR / step;
+                let period = (r.draw_period(rng) / step).max(2);
+                let t = usize::from(track);
+                for (i, v) in ride_values(shape, b, depth, n, period)
+                    .into_iter()
+                    .enumerate()
+                {
+                    tl.ev(t, start * BAR + i as u32 * step, ctrl, v);
+                }
+                // back to the sound's value on the downbeat after the ride
+                tl.ev(t, end * BAR, ctrl, b);
+                made += 1;
+                break;
+            }
+        }
+    }
+}
+
+/// The value of `track`'s controller `ctrl` in `song`'s sound, for a learned ride to start from
+/// and come back to; `None` for a control no ride should touch (an effect that is off or not
+/// routed, a switch, the 303 Tune knob, a mixer level).
+pub fn knob_base(song: &rbs::Song, track: u8, ctrl: u8) -> Option<u8> {
+    if !rideable(track, ctrl) {
+        return None;
+    }
+    let ch = &song.mixer.channels;
+    let get = |p: &rbs::Params| p.values.get(usize::from(ctrl)).copied();
+    let on = |p: &rbs::Params| p.values.first().is_some_and(|&v| v != 0);
+    let v = match track {
+        0 => {
+            let c = &ch[usize::from((ctrl - 6) / 6)];
+            match (ctrl - 6) % 6 {
+                1 => Some(c.pan),
+                2 if on(&song.delay) => Some(c.delay_send),
+                _ => None,
+            }
+        }
+        1 | 2 => song.tb303[usize::from(track - 1)]
+            .params
+            .get(usize::from(ctrl))
+            .copied(),
+        3 => song.tr808.params.get(usize::from(ctrl)).copied(),
+        4 => song.tr909.params.get(usize::from(ctrl)).copied(),
+        5 if on(&song.delay) && ch.iter().any(|c| c.delay_send > 0) => get(&song.delay),
+        6 if on(&song.dist) && ch.iter().any(|c| c.dist != 0) => get(&song.dist),
+        7 if on(&song.pcf) && song.mixer.pcf_id != 0 => get(&song.pcf),
+        8 if on(&song.comp) && song.mixer.comp_id != 0 => get(&song.comp),
+        _ => None,
+    };
+    v.map(|v| v.min(127))
 }
 
 /// `song` with the DJ mix's patterns, tracks and song mode: every pattern of the four rows
 /// replaced (the slots used, the rest empty), the effects' tracks emptied. The sound (knobs,
-/// mixer, effects) stays as `song` has it.
-pub fn build(song: &mut rbs::Song, parts: &Parts, o: &Options, sound: &Sound) -> Vec<Section> {
+/// mixer, effects) stays as `song` has it. `rides` is the style's learned rides table
+/// (`Style::rides`), laid on top as `o.rides` asks, drawn with `rng`.
+pub fn build(
+    song: &mut rbs::Song,
+    parts: &Parts,
+    o: &Options,
+    sound: &Sound,
+    rides: &[Ride],
+    rng: &mut Rng,
+) -> Vec<Section> {
     let mut line = parts.line.clone();
     let mut variation = parts.variation.clone();
     if let Poly::Steps(n) = o.poly {
@@ -431,7 +761,8 @@ pub fn build(song: &mut rbs::Song, parts: &Parts, o: &Options, sound: &Sound) ->
             put_pattern(song, r, p, b);
         }
     }
-    let (sections, tracks, end) = arrange(o, sound);
+    let base = |t: u8, c: u8| knob_base(song, t, c);
+    let (sections, tracks, end) = arrange_with_rides(o, sound, rides, &base, rng);
     for (t, events) in tracks.into_iter().enumerate() {
         song.tracks[t].events = events;
     }
@@ -565,6 +896,163 @@ mod tests {
         assert_eq!(l[3][2 + c909::BD], 1);
     }
 
+    /// A sound for the learned rides: every knob at 64, every effect on and routed.
+    fn base_all(track: u8, ctrl: u8) -> Option<u8> {
+        rideable(track, ctrl).then_some(64)
+    }
+
+    /// The events the learned rides add: those not in the plain arrangement.
+    fn learned(o: &Options, style: &str, seed: u64) -> Vec<(usize, rbs::Event)> {
+        let st = crate::stylegen::styles()
+            .iter()
+            .find(|s| s.id == style)
+            .unwrap();
+        let (_, plain, _) = arrange(o, &sound());
+        let (_, with, _) =
+            arrange_with_rides(o, &sound(), &st.rides, &base_all, &mut Rng::new(seed));
+        let mut out = Vec::new();
+        for (t, evs) in with.iter().enumerate() {
+            for e in evs {
+                if !plain[t].contains(e) {
+                    out.push((t, e.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn learned_rides_appear_in_range_and_never_on_the_tune_knobs() {
+        let st = crate::stylegen::styles()
+            .iter()
+            .find(|s| s.id == "acid")
+            .unwrap();
+        assert!(st.rides.len() > 10, "acid has a rides table");
+        assert_eq!(st.rides[0].name, "303-1.cutoff");
+        for amount in [Rides::Some, Rides::Lots] {
+            let o = Options {
+                rides: amount,
+                ..Options::default()
+            };
+            let mut controls = std::collections::BTreeSet::new();
+            for seed in 0..8 {
+                let evs = learned(&o, "acid", seed);
+                assert!(!evs.is_empty(), "{amount:?}, seed {seed}: no rides");
+                for (t, e) in &evs {
+                    assert!(e.value <= 127, "{t} {e:?}");
+                    assert!(
+                        !(matches!(t, 1 | 2) && e.ctrl == TUNE),
+                        "the tune knob ridden"
+                    );
+                    assert!(*t != 0 || (e.ctrl - 6) % 6 != 0, "a mixer level ridden");
+                    controls.insert((*t, e.ctrl));
+                }
+            }
+            assert!(controls.len() >= 4, "{amount:?}: {controls:?}");
+        }
+        // the beat-match zones stay steady: nothing learned in the intro or the last 8 bars
+        let o = Options {
+            rides: Rides::Lots,
+            ..Options::default()
+        };
+        let (_, _, end) = arrange(&o, &sound());
+        for seed in 0..8 {
+            for (_, e) in learned(&o, "acid", seed) {
+                assert!(e.pos >= o.intro * BAR && e.pos <= (end - 8) * BAR, "{e:?}");
+            }
+        }
+        // the same seed, the same rides; lots gives more than some
+        assert_eq!(
+            learned(&Options::default(), "acid", 3),
+            learned(&Options::default(), "acid", 3)
+        );
+        let n = |r: Rides| -> usize {
+            (0..8)
+                .map(|s| {
+                    learned(
+                        &Options {
+                            rides: r,
+                            ..Options::default()
+                        },
+                        "techno",
+                        s,
+                    )
+                    .len()
+                })
+                .sum()
+        };
+        assert!(n(Rides::Lots) > n(Rides::Some));
+    }
+
+    #[test]
+    fn no_learned_rides_with_off_or_without_a_table() {
+        let o = Options {
+            rides: Rides::Off,
+            ..Options::default()
+        };
+        for seed in 0..4 {
+            assert!(learned(&o, "acid", seed).is_empty());
+        }
+        let (_, plain, _) = arrange(&Options::default(), &sound());
+        let (_, with, _) = arrange_with_rides(
+            &Options::default(),
+            &sound(),
+            &[],
+            &base_all,
+            &mut Rng::new(1),
+        );
+        assert_eq!(plain, with);
+        // a control the sound leaves alone (an effect that is off) gets nothing
+        let none = |_: u8, _: u8| None;
+        let st = &crate::stylegen::styles()[0];
+        let (_, with, _) = arrange_with_rides(
+            &Options::default(),
+            &sound(),
+            &st.rides,
+            &none,
+            &mut Rng::new(1),
+        );
+        assert_eq!(plain, with);
+    }
+
+    #[test]
+    fn ride_shapes_start_from_the_base_and_stay_in_range() {
+        for shape in RideShape::ALL {
+            for base in [0u8, 20, 64, 120, 127] {
+                let v = ride_values(shape, base, 60, 64, 8);
+                assert_eq!(v.len(), 65);
+                assert!(v.iter().all(|&x| x <= 127));
+                let (lo, hi) = (*v.iter().min().unwrap(), *v.iter().max().unwrap());
+                assert!(hi - lo >= 30, "{shape:?} from {base}: {lo}..{hi}");
+                if shape != RideShape::Wobble {
+                    assert_eq!(v[0], base, "{shape:?}");
+                }
+            }
+        }
+        let rise = ride_values(RideShape::Rise, 40, 50, 16, 8);
+        assert_eq!((rise[0], rise[16]), (40, 90));
+        assert!(rise.windows(2).all(|w| w[0] <= w[1]));
+        let rf = ride_values(RideShape::RiseFall, 40, 50, 16, 8);
+        assert_eq!((rf[0], rf[8], rf[16]), (40, 90, 40));
+    }
+
+    #[test]
+    fn knob_base_leaves_off_effects_switches_and_tune_alone() {
+        let mut song = rbs::Song::empty();
+        song.tb303[0].params[3] = 77;
+        assert_eq!(knob_base(&song, 1, 3), Some(77));
+        assert_eq!(knob_base(&song, 1, TUNE), None);
+        assert_eq!(knob_base(&song, 1, 8), None); // waveform switch
+        assert_eq!(knob_base(&song, 0, 6), None); // 303-1 level
+        assert_eq!(knob_base(&song, 0, 9), None); // 303-1 distortion switch
+        song.mixer.pcf_id = 0;
+        assert_eq!(knob_base(&song, 7, 1), None);
+        song.mixer.pcf_id = 1;
+        song.pcf.values[0] = 1;
+        song.pcf.values[1] = 50;
+        assert_eq!(knob_base(&song, 7, 1), Some(50));
+    }
+
     #[test]
     fn a_built_song_writes_and_reads_back() {
         let mut song = rbs::Song::empty();
@@ -586,7 +1074,7 @@ mod tests {
             poly: Poly::Steps(15),
             ..Options::default()
         };
-        let sections = build(&mut song, &parts, &o, &sound());
+        let sections = build(&mut song, &parts, &o, &sound(), &[], &mut Rng::new(1));
         assert_eq!(sections.len(), 9);
         assert_eq!(song.tb303[0].patterns[0].length, 15);
         let bytes = song.write().unwrap();
@@ -700,7 +1188,15 @@ impl App {
             cutoff: [v(self, "tb303_1.cutoff", 64), v(self, "tb303_2.cutoff", 64)],
             level808: v(self, "mixer3.level", 100),
         };
-        let sections = build(&mut song, &parts, &self.dj.options, &sound);
+        let rides = &crate::stylegen::styles()[self.gen_style].rides;
+        let sections = build(
+            &mut song,
+            &parts,
+            &self.dj.options,
+            &sound,
+            rides,
+            &mut self.rng,
+        );
         let bytes = match song.write() {
             Ok(b) => b,
             Err(e) => {
@@ -833,6 +1329,17 @@ impl App {
                                     format!("303-1 line of {n} steps against 16"),
                                 );
                             }
+                        });
+                        ui.end_row();
+                        ui.label("Knob rides:").on_hover_text(format!(
+                            "Filter sweeps, resonance and env mod rides, drum knob, pan and \
+                                 effect rides the way {style} songs in the collection ride them, \
+                                 on top of the mix's own fades."
+                        ));
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut st.options.rides, Rides::Off, "Off");
+                            ui.radio_value(&mut st.options.rides, Rides::Some, "Some");
+                            ui.radio_value(&mut st.options.rides, Rides::Lots, "Lots");
                         });
                         ui.end_row();
                     });
