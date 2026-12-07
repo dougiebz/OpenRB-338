@@ -64,6 +64,9 @@ pub const OPEN_ITEM: &str = "Open...";
 /// Options > Show MIDI LEDs per Section (this fork's, `crate::section_leds`).
 pub const SECTION_MIDI_LEDS: &str = "Show MIDI LEDs per Section";
 
+/// Grooves > Show Grooves Folder (this fork's).
+pub const SHOW_GROOVES: &str = "Show Grooves Folder";
+
 /// The height of the menu bar in points.
 pub const MENU_H: f32 = 22.0;
 
@@ -204,6 +207,10 @@ pub enum Cmd {
     SaveGroove,
     /// Grooves > a groove ([`App::load_groove`]).
     LoadGroove(std::path::PathBuf),
+    /// Grooves > Delete > a groove: asks first ([`App::groove_delete_ui`]), then deletes its file.
+    DeleteGroove(std::path::PathBuf, String),
+    /// Grooves > Show Grooves Folder: the folder in Explorer / Finder (not on the web).
+    ShowGrooveFolder,
     /// Generate > Previous / Next Generated ([`App::gen_step_target`]; this fork's addition).
     GenStep(bool),
     /// Edit > Full-Size Pattern Editor ([`App::open_big_editor`]; this fork's addition).
@@ -1490,6 +1497,8 @@ impl App {
             Cmd::PatternLibrary => self.open_library_window(),
             Cmd::SaveGroove => self.save_groove(),
             Cmd::LoadGroove(p) => self.load_groove(&p),
+            Cmd::DeleteGroove(p, name) => self.confirm_groove_delete = Some((p, name)),
+            Cmd::ShowGrooveFolder => self.show_groove_folder(),
             Cmd::GenStep(forward) => self.gen_step_target(forward),
             Cmd::ToggleVintage => {
                 let on = !self.panel.vintage;
@@ -2034,6 +2043,64 @@ impl App {
         self.confirm_init
     }
 
+    /// The question of Grooves > Delete (this fork's): the groove's name, Delete (Enter) and
+    /// Cancel (Escape). Delete removes that one file ([`App::delete_groove`]).
+    pub fn groove_delete_ui(&mut self, ctx: &Context) {
+        let Some((path, name)) = self.confirm_groove_delete.clone() else {
+            return;
+        };
+        let key = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        let mut answer = None;
+        if key(Key::Enter) {
+            answer = Some(true);
+        } else if key(Key::Escape) {
+            answer = Some(false);
+        }
+        let frame = Frame::new()
+            .fill(SLATE_DARK)
+            .stroke(Stroke::new(1.0, SLATE_LINE))
+            .inner_margin(Margin::same(12))
+            .corner_radius(3.0);
+        Modal::new(Id::unique("orb_delete_groove"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(170))
+            .show(ctx, |ui| {
+                ui.set_width(320.0);
+                ui.label(
+                    RichText::new("Delete Groove")
+                        .color(INK)
+                        .strong()
+                        .size(15.0),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "Delete the groove \"{name}\"? This cannot be undone."
+                    ))
+                    .color(INK_DIM),
+                );
+                ui.add_space(8.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                    if ui.button("Delete").clicked() {
+                        answer = Some(true);
+                    }
+                });
+            });
+        if let Some(yes) = answer {
+            self.confirm_groove_delete = None;
+            if yes {
+                self.delete_groove(&path, &name);
+            }
+        }
+    }
+
+    /// Whether the question of Grooves > Delete is open.
+    pub fn confirming_groove_delete(&self) -> bool {
+        self.confirm_groove_delete.is_some()
+    }
+
     /// Where the Edit menu drew its items last, by text, and whether each was enabled (for
     /// tests).
     pub fn edit_item(&self, text: &str) -> Option<(egui::Rect, bool)> {
@@ -2193,7 +2260,7 @@ impl App {
         if crate::web::download_shown() {
             return true;
         }
-        self.prompt.is_some() || self.confirm_init
+        self.prompt.is_some() || self.confirm_init || self.confirm_groove_delete.is_some()
     }
 
     /// Draws the prompt and takes its keys: S or Enter saves, D or N does not, Esc cancels.
@@ -2943,10 +3010,25 @@ impl App {
             if list.is_empty() {
                 ui.add_enabled(false, egui::Button::new("No grooves saved yet"));
             }
-            for (path, name) in list {
-                if item_if(ui, song, &name, None).clicked() {
-                    *cmd = Some(Cmd::LoadGroove(path));
+            for (path, name) in &list {
+                if item_if(ui, song, name, None).clicked() {
+                    *cmd = Some(Cmd::LoadGroove(path.clone()));
                 }
+            }
+            // this fork's: a groove's file away (asks first), and the folder itself
+            ui.separator();
+            ui.add_enabled_ui(!list.is_empty(), |ui| {
+                ui.menu_button("Delete", |ui| {
+                    for (path, name) in &list {
+                        if item_if(ui, true, name, None).clicked() {
+                            *cmd = Some(Cmd::DeleteGroove(path.clone(), name.clone()));
+                        }
+                    }
+                });
+            });
+            #[cfg(not(target_arch = "wasm32"))]
+            if item_if(ui, self.groove_folder().is_some(), SHOW_GROOVES, None).clicked() {
+                *cmd = Some(Cmd::ShowGrooveFolder);
             }
         });
         // the main window's look (task-267): Classic, Modern, Photo and this fork's ReBorn in the

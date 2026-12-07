@@ -75,6 +75,32 @@ pub fn write(dir: &Path, stamp: &str, g: &Groove) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Deletes the groove file `path`, and only a groove file (its name ends with [`EXT`]).
+pub fn delete(path: &Path) -> Result<(), String> {
+    if !path.to_string_lossy().ends_with(EXT) || !path.is_file() {
+        return Err(format!("{}: not a groove file", path.display()));
+    }
+    std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Opens `dir` in the system's file manager (Explorer, Finder, xdg-open), making it first.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn show_folder(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{program}: {e}"))
+}
+
 /// The time now, UTC, as `YYYY-MM-DD_HHMMSS` (the file name) and `YYYY-MM-DD HH:MM UTC`.
 pub(crate) fn stamp_now() -> (String, String) {
     let now = std::time::SystemTime::now()
@@ -158,6 +184,28 @@ impl App {
         self.status = Some(format!("Groove loaded: {}", g.name));
     }
 
+    /// Grooves > Delete > a groove, after its question: that one file away.
+    pub fn delete_groove(&mut self, path: &Path, name: &str) {
+        match delete(path) {
+            Ok(()) => self.status = Some(format!("Groove deleted: {name}")),
+            Err(e) => self.fail(format!("Delete Groove: {e}")),
+        }
+    }
+
+    /// Grooves > Show Grooves Folder.
+    pub fn show_groove_folder(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(dir) = self.groove_folder() else {
+                self.fail("Show Grooves Folder: there is no settings folder.");
+                return;
+            };
+            if let Err(e) = show_folder(&dir) {
+                self.fail(format!("Show Grooves Folder: {e}"));
+            }
+        }
+    }
+
     /// Grooves > a groove's file.
     pub fn load_groove(&mut self, path: &Path) {
         match read(path) {
@@ -188,6 +236,27 @@ mod tests {
         // a wrong file is left out
         std::fs::write(dir.path().join(format!("x.{EXT}")), "nope").unwrap();
         assert_eq!(list(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn delete_takes_only_a_groove_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = Groove {
+            name: "one".into(),
+            tempo: 120_000,
+            patterns: [vec![0; 98], vec![0; 98], vec![0; 194], vec![0; 194]],
+            controls: vec![],
+        };
+        let p = write(dir.path(), "2026-12-07_100000", &g).unwrap();
+        let other = dir.path().join("keep.txt");
+        std::fs::write(&other, "x").unwrap();
+        assert!(delete(&other).is_err());
+        assert!(other.exists());
+        assert!(delete(dir.path()).is_err(), "never a folder");
+        delete(&p).unwrap();
+        assert!(!p.exists());
+        assert!(list(dir.path()).is_empty());
+        assert!(delete(&p).is_err(), "gone already");
     }
 
     #[test]
