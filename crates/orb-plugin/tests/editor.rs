@@ -2340,6 +2340,26 @@ fn a_letterboxed_plugin_window_asks_for_the_exact_fit() {
     }
     let want = fit_at(orb_ui::embed::PANEL, 1.0);
     assert_eq!(asked, vec![want], "the fit, once");
+    // the host takes it; then the user widens the window again by the side only: the same fit
+    // is wanted, and it is asked for again (it was asked once per size before: letterboxed)
+    h.size = want;
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    h.size = Vec2::new(want.x + 120.0, want.y);
+    let mut again = Vec::new();
+    for _ in 0..40 {
+        h.frame(vec![]);
+        again.extend(h.commands.iter().filter_map(|c| match c {
+            ViewportCommand::InnerSize(s) => Some(*s),
+            _ => None,
+        }));
+    }
+    assert_eq!(
+        again,
+        vec![want],
+        "the second widening snaps back too, once"
+    );
 }
 
 /// This fork's: the plugin's editor has File > Save and Save As; the file it writes is the
