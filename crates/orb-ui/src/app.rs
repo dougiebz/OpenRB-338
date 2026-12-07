@@ -199,6 +199,9 @@ pub struct App {
     /// The question of Edit > Initialize Song from Pattern Mode is open
     /// ([`App::init_song_ui`]).
     pub(crate) confirm_init: bool,
+    /// The question of Grooves > Delete: the groove's file and name ([`App::groove_delete_ui`];
+    /// this fork's addition).
+    pub(crate) confirm_groove_delete: Option<(PathBuf, String)>,
     /// The unsaved-changes prompt's rectangle as last drawn (for tests).
     pub(crate) prompt_rect: Option<Rect>,
     pub(crate) after_save: Option<Then>,
@@ -388,6 +391,7 @@ impl App {
             menu: false,
             prompt: None,
             confirm_init: false,
+            confirm_groove_delete: None,
             prompt_rect: None,
             after_save: None,
             export: None,
@@ -2185,6 +2189,7 @@ impl App {
         self.browse(&ctx);
         self.prompt_ui(&ctx);
         self.init_song_ui(&ctx);
+        self.groove_delete_ui(&ctx);
         self.info_ui(&ctx);
         self.pattern_editors_ui(&ctx);
         self.drum_editors_ui(&ctx);

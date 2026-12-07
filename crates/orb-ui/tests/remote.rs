@@ -99,6 +99,43 @@ fn a_groove_keeps_the_four_rows_and_the_sound() {
     assert_eq!(h.app.panel.transport.tempo, tempo);
 }
 
+/// Grooves > Delete asks first; Escape keeps the file, Enter (Delete) removes that one file.
+#[test]
+fn a_groove_is_deleted_only_after_its_question() {
+    let mut h = Harness::new();
+    h.app.command(Cmd::SaveGroove);
+    h.frame(vec![]);
+    let dir = h.app.groove_folder().unwrap();
+    let list = orb_ui::groove::list(&dir);
+    assert_eq!(list.len(), 1);
+    let (path, name) = list[0].clone();
+    let key = |k: egui::Key| {
+        [true, false].map(|pressed| Event::Key {
+            key: k,
+            physical_key: Some(k),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    };
+    h.app.command(Cmd::DeleteGroove(path.clone(), name.clone()));
+    h.frame(vec![]);
+    assert!(h.app.confirming_groove_delete());
+    h.frame(key(egui::Key::Escape).to_vec());
+    assert!(!h.app.confirming_groove_delete());
+    assert!(path.exists(), "Cancel keeps the file");
+    h.app.command(Cmd::DeleteGroove(path.clone(), name.clone()));
+    h.frame(vec![]);
+    h.frame(key(egui::Key::Enter).to_vec());
+    assert!(!h.app.confirming_groove_delete());
+    assert!(!path.exists(), "Delete removes it");
+    assert!(orb_ui::groove::list(&dir).is_empty());
+    assert_eq!(
+        h.app.status.as_deref(),
+        Some(format!("Groove deleted: {name}").as_str())
+    );
+}
+
 #[test]
 fn the_remote_tools_drive_the_panel() {
     let mut h = Harness::new();
