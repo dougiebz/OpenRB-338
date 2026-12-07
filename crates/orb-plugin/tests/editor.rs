@@ -26,8 +26,9 @@ use orb_plugin::instance::{self, Kit, Mode, OrbParams};
 use orb_ui::app::App;
 use orb_ui::embed::{
     CORNER, DRAG_OUT, Embed, MARGIN_X, MARGIN_Y, MENU_H, MODE_DRAG_STEP, PLUGIN_HIDDEN,
-    PLUGIN_MODE_KNOB, PLUGIN_MODE_LED_X, PLUGIN_MODE_ROWS, PluginFormat, PluginMode, ScreenPointer,
-    corner_rect, corner_size, min_fit, on_corner, panel_area, window_height,
+    PLUGIN_MODE_KNOB, PLUGIN_MODE_LED_X, PLUGIN_MODE_ROWS, PLUGIN_SONG_SWITCH, PluginFormat,
+    PluginMode, ScreenPointer, corner_rect, corner_size, min_fit, on_corner, panel_area,
+    window_height,
 };
 use orb_ui::layout::{self, PANEL_H, PANEL_W};
 use orb_ui::menu::Cmd;
@@ -1070,7 +1071,8 @@ fn a_pattern_button_sets_the_pattern_parameter() {
 fn the_hidden_controls_take_no_clicks() {
     let mut h = Harness::new(with("303_accent0"));
     let before = h.params.values();
-    for id in PLUGIN_HIDDEN {
+    // `transport.mode`'s place is this fork's own Pattern/Song switch (its test below)
+    for id in PLUGIN_HIDDEN.iter().filter(|id| **id != "transport.mode") {
         h.click(Harness::center(id));
     }
     assert_eq!(h.params.values(), before, "no parameter changed");
@@ -2383,6 +2385,27 @@ fn the_plugin_saves_its_song_to_an_rbs_file() {
 
 /// This fork's Song Mode: the plugin's Options menu has the switch between Pattern (Latch) and
 /// Song mode.
+/// This fork's Pattern/Song switch on the plugin's transport: a click sets Song Mode, a second
+/// one Latch Pattern Mode, as Options > Song Mode; the engine's own mode switch (global 0, the
+/// panel's `transport.mode`) is never touched.
+#[test]
+fn the_transport_switch_sets_song_mode() {
+    let mut h = Harness::new(with("303_accent0"));
+    let (x, y, w, sh) = PLUGIN_SONG_SWITCH;
+    let switch = at(x + w / 2.0, y + sh / 2.0);
+    assert_eq!(h.params.mode(), Mode::Note);
+    h.click(switch);
+    assert_eq!(h.params.mode(), Mode::Song);
+    assert_eq!(h.app.embed().unwrap().mode(), Some(PluginMode::Song));
+    assert!(!h.app.panel.transport.song_mode, "not the engine's switch");
+    h.click(switch);
+    assert_eq!(h.params.mode(), Mode::Latch);
+    assert!(!h.app.panel.transport.song_mode);
+    // the mode selector still sets the other modes
+    h.click(mode_row(2));
+    assert_eq!(h.params.mode(), Mode::Note);
+}
+
 #[test]
 fn the_options_menu_has_song_mode() {
     let mut h = Harness::new(with("303_accent0"));

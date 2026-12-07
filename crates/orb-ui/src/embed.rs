@@ -3,8 +3,9 @@
 //!
 //! The plugin's panel is the standalone's, drawn by the same code, except:
 //! - the transport has no Pattern/Song switch, Rewind, Fast forward, Record, bar arrows or loop,
-//!   and the tempo display has no arrows ([`PLUGIN_HIDDEN`]; their keys do nothing); its background
-//!   is `bg_transport_plugin`, with a Bar display of the host position ([`host_position`]; no Beat
+//!   and the tempo display has no arrows ([`PLUGIN_HIDDEN`]; their keys do nothing; this fork draws
+//!   a Pattern/Song switch of its own there, [`PLUGIN_SONG_SWITCH`]); its background is
+//!   `bg_transport_plugin`, with a Bar display of the host position ([`host_position`]; no Beat
 //!   display, the user's decision of 2026-11-16);
 //! - the menu bar is the standalone's, above the panel and not scaled with it ([`MENU_H`] points);
 //!   File has New, Open and Info (no Save, Save As or Export), and nothing asks to save: the song
@@ -182,6 +183,12 @@ pub const PLUGIN_MODE_KNOB_RADIUS: f32 = 7.7 * PLUGIN_MODE_SCALE;
 pub const PLUGIN_MODE_LED_X: f32 = 16.0 + 285.0;
 pub const PLUGIN_MODE_ROWS: [f32; 3] = [13.0, 26.0, 39.0];
 pub const PLUGIN_MODE_ANGLES: [f32; 3] = [45.0, 90.0, 135.0];
+
+/// This fork's Pattern/Song switch on the plugin's transport in panel pixels (x, y, w, h): the
+/// standalone's `transport.mode` rectangle ((161, 2) of the transport, 26 x 19), drawn and hit
+/// by [`App::plugin_ui`], not as the panel's control (that one stays in [`PLUGIN_HIDDEN`]: its
+/// value is the engine's global 0, which the plugin's mode must not go through).
+pub const PLUGIN_SONG_SWITCH: (f32, f32, f32, f32) = (16.0 + 161.0, 2.0, 26.0, 19.0);
 
 /// The plugin format's logo part in panel pixels (x, y, w, h): the art's `PLUGIN_LOGO` moved by
 /// the transport's x.
@@ -588,6 +595,7 @@ impl App {
             return;
         }
         self.mode_selector(ui, view);
+        self.song_switch(ui, view);
         let snap = self.link.as_mut().map(|l| *l.player().snapshot());
         let Some(p) = &mut self.plugin else {
             return;
@@ -796,6 +804,35 @@ impl App {
         }
         if let Some(i) = chosen.filter(|&i| song || i != current) {
             self.command(Cmd::SetPluginMode(MODE_ITEMS[i].0));
+        }
+    }
+
+    /// This fork's Pattern/Song switch on the plugin's transport ([`PLUGIN_SONG_SWITCH`], where
+    /// the standalone has it): it shows whether the plugin is in Song Mode, and a click sets
+    /// Song Mode or, from it, Latch Pattern Mode, as Options > Song Mode does
+    /// ([`Cmd::SetPluginMode`]). Nothing when the plugin has no mode; nothing is hit while the
+    /// file browser, a prompt or the error box is open.
+    fn song_switch(&mut self, ui: &mut Ui, view: &View) {
+        let Some(mode) = self.plugin.as_ref().and_then(|p| p.embed.mode()) else {
+            return;
+        };
+        let song = mode == PluginMode::Song;
+        let (x, y, w, h) = PLUGIN_SONG_SWITCH;
+        let rect = view.rect(x, y, w, h);
+        crate::app::paint_part(ui, &format!("switch_mode_{}", u8::from(song)), rect);
+        if self.browsing() || self.prompt.is_some() || self.error_open() {
+            return;
+        }
+        let r = ui.interact(rect, Id::unique("orb plugin song switch"), Sense::click());
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if r.clicked() {
+            self.command(Cmd::SetPluginMode(if song {
+                PluginMode::Latch
+            } else {
+                PluginMode::Song
+            }));
         }
     }
 
