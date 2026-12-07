@@ -1378,9 +1378,7 @@ impl App {
         if self.is_plugin()
             && matches!(
                 cmd,
-                Cmd::Save
-                    | Cmd::SaveAs
-                    | Cmd::Export
+                Cmd::Export
                     | Cmd::KeyHelp
                     | Cmd::AudioOutput
                     | Cmd::MidiInput

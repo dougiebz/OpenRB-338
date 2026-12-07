@@ -2380,3 +2380,14 @@ fn the_plugin_saves_its_song_to_an_rbs_file() {
     fresh.load_song(bytes).expect("it loads");
     assert_eq!(fresh.main().doc.patterns, h.params.main().doc.patterns);
 }
+
+/// This fork's Song Mode: the plugin's Options menu has the switch between Pattern (Latch) and
+/// Song mode.
+#[test]
+fn the_options_menu_has_song_mode() {
+    let mut h = Harness::new(with("303_accent0"));
+    h.frame(vec![]);
+    h.open_menu_with("Song Mode");
+    let texts = h.texts.join("|");
+    assert!(texts.contains("Song Mode"), "{texts}");
+}
