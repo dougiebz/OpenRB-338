@@ -2214,7 +2214,7 @@ impl App {
             Then::Open(_) | Then::Demo(_) => "before opening another song",
             Then::New => "before starting a new song",
             Then::Quit => "before closing",
-            Then::DjSong => "before opening the DJ mix",
+            Then::DjSong => "before opening the generated song",
         };
         let frame = Frame::new()
             .fill(SLATE_DARK)
@@ -2576,10 +2576,10 @@ impl App {
                     "All four rows from the library: songs near this tempo, both 303s in one key",
                 ),
                 (
-                    "DJ Mix",
+                    "Generator",
                     song,
                     Cmd::DjSong,
-                    "A whole song for DJ mixes (Generate > DJ Mix...)",
+                    "A whole song, laid out for DJ mixing (Generate > Generator...)",
                 ),
             ];
             for (text, on, c, tip) in buttons {
@@ -2881,7 +2881,7 @@ impl App {
                 *cmd = Some(Cmd::LibrarySound(true));
             }
             ui.separator();
-            let r = item_if(ui, song, "DJ Mix...", None).on_hover_text(
+            let r = item_if(ui, song, "Generator...", None).on_hover_text(
                 "A whole song for DJ mixes: an intro and an outro of kick on every beat and \
                  clap on 2 and 4 to beat-match on, drums that build up, the 303s fading in, \
                  breaks and a breakdown.",

@@ -227,7 +227,7 @@ fn a_dj_song_opens_in_song_mode() {
         assert!(!others, "A1 has nothing else");
         assert!(orb_ui::link::is_empty_pattern(0, link.pattern(0, 31)));
         let status = h.app.status.clone().unwrap_or_default();
-        assert!(status.starts_with("DJ Mix:"), "{status}");
+        assert!(status.starts_with("Generator:"), "{status}");
     }
 }
 

@@ -1200,14 +1200,14 @@ impl App {
         let bytes = match song.write() {
             Ok(b) => b,
             Err(e) => {
-                self.fail(format!("DJ Mix: {e:?}"));
+                self.fail(format!("Generator: {e:?}"));
                 return;
             }
         };
-        let opened = match crate::session::open_bytes(&bytes, "DJ Mix") {
+        let opened = match crate::session::open_bytes(&bytes, "Generator") {
             Ok(o) => o,
             Err(e) => {
-                self.fail(format!("DJ Mix: {e}"));
+                self.fail(format!("Generator: {e}"));
                 return;
             }
         };
@@ -1217,7 +1217,7 @@ impl App {
             .map_or(String::new(), |k| format!(", {}", k.name()));
         self.dj.pending = Some(opened);
         self.dj.status = Some(format!(
-            "DJ Mix: {bars} bars at {:.0} BPM{key} (song mode)",
+            "Generator: {bars} bars at {:.0} BPM{key} (song mode)",
             self.panel.transport.tempo as f64 / 1000.0
         ));
         if self.asks_to_save() {
@@ -1253,7 +1253,7 @@ impl App {
                 .library_folder()
                 .is_some_and(|d| d.join(crate::library::META).exists());
         let st = &mut self.dj;
-        egui::Window::new("DJ Mix")
+        egui::Window::new("Generator")
             .id(egui::Id::unique("orb dj song window"))
             .open(&mut open)
             .collapsible(false)
@@ -1347,7 +1347,7 @@ impl App {
                     ui.label("No pattern library yet: Options > Pattern Library... to scan.");
                 }
                 ui.separator();
-                if ui.button("Generate DJ Mix").clicked() {
+                if ui.button("Generate Song").clicked() {
                     go = true;
                 }
             });
