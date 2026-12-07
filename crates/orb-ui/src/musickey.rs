@@ -159,6 +159,21 @@ pub fn detect(h: &[f32; 12]) -> Option<Key> {
     best.map(|(_, k)| k)
 }
 
+/// The semitones (-5..=6) that move a line in key `from` into key `to` (this fork's library
+/// picks): the shortest move between their tonics, a major key taken as its relative minor (C
+/// major as A minor), so a line keeps its own mode and lands on the other key's notes.
+pub fn shift_to(from: Key, to: Key) -> i32 {
+    let minor_tonic = |k: Key| {
+        if k.minor {
+            i32::from(k.tonic)
+        } else {
+            i32::from(k.tonic) + 9
+        }
+    };
+    let d = (minor_tonic(to) - minor_tonic(from)).rem_euclid(12);
+    if d > 6 { d - 12 } else { d }
+}
+
 /// The written key of the 303 pattern `b` (as at the Tune knob's center).
 pub fn pattern_key(b: &[u8]) -> Option<Key> {
     detect(&histogram(b))
@@ -167,6 +182,24 @@ pub fn pattern_key(b: &[u8]) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_to_takes_the_shortest_move_and_relative_keys() {
+        let k = |tonic, minor| Key { tonic, minor };
+        assert_eq!(shift_to(k(0, true), k(11, true)), -1, "Cm to Bm");
+        assert_eq!(shift_to(k(0, true), k(7, true)), -5, "Cm to Gm");
+        assert_eq!(shift_to(k(0, true), k(6, true)), 6, "Cm to F#m");
+        assert_eq!(
+            shift_to(k(0, false), k(9, true)),
+            0,
+            "C major is A minor's notes"
+        );
+        assert_eq!(
+            shift_to(k(0, false), k(11, true)),
+            2,
+            "C major to B minor's notes"
+        );
+    }
 
     /// A 303 pattern of `notes` (semitones from C, `None` a rest), 16 steps.
     fn pat(notes: &[Option<i32>]) -> Vec<u8> {

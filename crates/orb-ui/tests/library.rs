@@ -167,13 +167,16 @@ fn all_four_rows_from_the_library_share_one_key() {
         for r in 0..4 {
             let i = h.app.lib.pos[r].expect("a library pick");
             let d = library::device_of_row(r);
-            assert_eq!(
-                link.pattern(r, h.app.panel.rows[r].pattern),
-                lib.patterns[d].get(i)
-            );
+            // 303-2's line may be moved into 303-1's key (this fork's), the others as stored
+            if r != 1 {
+                assert_eq!(
+                    link.pattern(r, h.app.panel.rows[r].pattern),
+                    lib.patterns[d].get(i)
+                );
+            }
         }
         if let (Some(a), Some(b)) = (h.app.heard_key(0), h.app.heard_key(1)) {
-            assert_eq!(a, b, "both 303s in one key");
+            assert_eq!(orb_ui::musickey::shift_to(b, a), 0, "both 303s in one key");
         }
     }
     // one row: 303-2 matches what 303-1 plays
@@ -181,7 +184,7 @@ fn all_four_rows_from_the_library_share_one_key() {
     if h.app.library_matching(1, p)
         && let (Some(a), Some(b)) = (h.app.heard_key(0), h.app.heard_key(1))
     {
-        assert_eq!(a, b);
+        assert_eq!(orb_ui::musickey::shift_to(b, a), 0);
     }
     // the picks went into the generator's history
     assert!(h.app.gen_history[0].position().is_some());
@@ -313,4 +316,49 @@ fn the_library_keys_take_a_pattern_and_its_sound() {
     if lib.patch_of_pattern(1, i).is_some() {
         assert!(status.starts_with("808: library sound"), "{status}");
     }
+}
+
+/// This fork's matching picks: LIB on 303-2 takes patterns from songs near the tempo in any key
+/// and moves each into the key 303-1 plays, and does not keep repeating the same few.
+#[test]
+fn library_picks_for_303_2_land_in_303_1s_key_and_vary() {
+    let mut h = Harness::new();
+    let lib = library::scan(Some(&songs_dir()), None, &Progress::default());
+    library::write(
+        &library::folder(h.app.settings.file.as_ref().unwrap()),
+        &lib,
+    )
+    .unwrap();
+    // 303-1 plays a library line with notes
+    let p0 = h.app.panel.rows[0].pattern;
+    for _ in 0..20 {
+        h.app.library_matching(0, p0);
+        if h.app.heard_key(0).is_some() {
+            break;
+        }
+    }
+    let want = h.app.heard_key(0).expect("a 303-1 line with notes");
+    let p1 = h.app.panel.rows[1].pattern;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..12 {
+        assert!(h.app.library_matching(1, p1));
+        h.frame(vec![]);
+        if let Some(k) = h.app.heard_key(1) {
+            // the same notes: the same key, or its relative
+            assert_eq!(
+                orb_ui::musickey::shift_to(k, want),
+                0,
+                "303-2 plays {} against {}",
+                k.name(),
+                want.name()
+            );
+        }
+        seen.insert(h.app.lib.pos[1]);
+    }
+    let n = lib.candidates(0, None, 0.0, None).len();
+    assert!(
+        seen.len() >= 6.min(n),
+        "{} different picks of {n}",
+        seen.len()
+    );
 }

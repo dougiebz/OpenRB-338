@@ -238,6 +238,37 @@ impl Library {
         (!c.is_empty()).then(|| c[rng.below(c.len())])
     }
 
+    /// This fork's matching pick (Doug 2026-12-07: "it brings in other patterns +/- 5bpm ...
+    /// THEN, if the library one is in a different key, we automatically transpose"): a random
+    /// pattern of table `d` from songs within 5 BPM of `tempo` (BPM * 1000), then 10, then 20,
+    /// then any tempo, in any key (the caller moves a 303 line into its key), other than those
+    /// in `avoid` while there are others.
+    pub fn pick_near(
+        &self,
+        d: usize,
+        tempo: Option<u32>,
+        avoid: &[usize],
+        rng: &mut crate::random303::Rng,
+    ) -> Option<usize> {
+        let mut windows: Vec<Option<u32>> = vec![Some(5_000), Some(10_000), Some(20_000)];
+        windows.push(None);
+        for w in windows {
+            let c = match (tempo, w) {
+                (Some(t), Some(w)) => {
+                    self.candidates(d, Some(t), f64::from(w) / f64::from(t.max(1)), None)
+                }
+                _ => self.candidates(d, None, 0.0, None),
+            };
+            if c.is_empty() {
+                continue;
+            }
+            let fresh: Vec<usize> = c.iter().copied().filter(|i| !avoid.contains(i)).collect();
+            let from = if fresh.is_empty() { &c } else { &fresh };
+            return Some(from[rng.below(from.len())]);
+        }
+        None
+    }
+
     /// One line of what the library holds.
     pub fn summary(&self) -> String {
         format!(
@@ -646,6 +677,8 @@ pub struct State {
     mods_text: String,
     /// Where each row last took a library pattern (an index into its device's table).
     pub pos: [Option<usize>; 4],
+    /// This fork's: each row's last matching picks, avoided while others are near the tempo.
+    pub recent: [Vec<usize>; 4],
     /// The start-up check runs (read the library; on the first start open the window and scan
     /// the folders already set): set by the app and the plugin's editor, not by tests.
     pub auto: bool,
@@ -995,10 +1028,36 @@ impl App {
 
     /// Writes library pattern `i` (of row `r`'s device) into pattern `p` of row `r` through the
     /// generator's history (Previous/Next Generated go back to what was there).
-    fn library_write(&mut self, lib: &Library, r: usize, p: u8, i: usize, what: &'static str) {
+    /// Writes library pattern `i` (of row `r`'s device) into pattern `p` of row `r` through the
+    /// generator's path, a 303 line moved into the written key `to` first (this fork's:
+    /// [`crate::musickey::shift_to`], through the 303 editor's transpose, so notes carry across
+    /// octaves); the semitones it moved. The pick is remembered as the row's recent one.
+    fn library_write_in(
+        &mut self,
+        lib: &Library,
+        r: usize,
+        p: u8,
+        i: usize,
+        to: Option<crate::musickey::Key>,
+        what: &'static str,
+    ) -> i32 {
         let d = device_of_row(r);
+        let mut bytes = lib.patterns[d].get(i).to_vec();
+        let shift = match (r < 2, to, lib.pattern_key(i)) {
+            (true, Some(to), Some(from)) => crate::musickey::shift_to(from, to),
+            _ => 0,
+        };
+        for _ in 0..shift.unsigned_abs() {
+            bytes = crate::pattern_editor::transposed(&bytes, shift > 0);
+        }
         self.lib.pos[r] = Some(i);
-        self.gen_write(r, p, lib.patterns[d].get(i).to_vec(), what);
+        let recent = &mut self.lib.recent[r];
+        recent.push(i);
+        if recent.len() > 12 {
+            recent.remove(0);
+        }
+        self.gen_write(r, p, bytes, what);
+        shift
     }
 
     /// A pattern for row `r` from songs near the current tempo; a 303's in the key the other 303
@@ -1014,16 +1073,27 @@ impl App {
         let want = if r < 2 { self.heard_key(1 - r) } else { None };
         let written = want.map(|k| k.moved(-crate::musickey::tune_semis(self.tune_of(r))));
         let name = crate::menu::ROW_NAMES[r.min(3)];
-        let Some(i) = lib.pick_matching(d, tempo, written, &mut self.rng) else {
-            self.status = Some(format!("{name}: no matching library pattern"));
+        let avoid = self.lib.recent[r].clone();
+        let Some(i) = lib.pick_near(d, tempo, &avoid, &mut self.rng) else {
+            self.status = Some(format!("{name}: no library pattern"));
             return false;
         };
-        self.library_write(&lib, r, p, i, "Library Pattern");
+        let shift = self.library_write_in(&lib, r, p, i, written, "Library Pattern");
         let from = lib.pattern_source_name(d, i).unwrap_or_default();
+        let bpm = lib.pattern_tempo(d, i).map_or(String::new(), |t| {
+            format!(" at {:.0} BPM", f64::from(t) / 1000.0)
+        });
+        let moved = if shift != 0 {
+            format!(", moved {shift:+} semitones")
+        } else {
+            String::new()
+        };
         let key = self
             .heard_key(r)
             .map_or(String::new(), |k| format!(", {}", k.name()));
-        self.status = Some(format!("{name}: library pattern from {from}{key}"));
+        self.status = Some(format!(
+            "{name}: library pattern from {from}{bpm}{moved}{key}"
+        ));
         true
     }
 
@@ -1047,17 +1117,23 @@ impl App {
         // 303-1 first, in any key; its key as heard is the song's
         let mut heard = None;
         let mut picks: [Option<usize>; 4] = [None; 4];
-        if let Some(i) = lib.pick_matching(0, tempo, None, &mut self.rng) {
-            picks[0] = Some(i);
+        for (r, pick) in picks.iter_mut().enumerate() {
+            let avoid = self.lib.recent[r].clone();
+            *pick = lib.pick_near(device_of_row(r), tempo, &avoid, &mut self.rng);
+        }
+        if let Some(i) = picks[0] {
             heard = lib.pattern_key(i).map(|k| k.moved(tunes[0]));
         }
-        picks[1] = lib.pick_matching(0, tempo, heard.map(|k| k.moved(-tunes[1])), &mut self.rng);
-        picks[2] = lib.pick_matching(1, tempo, None, &mut self.rng);
-        picks[3] = lib.pick_matching(2, tempo, None, &mut self.rng);
         for (r, pick) in picks.iter().enumerate() {
             if let Some(i) = *pick {
                 let p = self.panel.rows[r].pattern;
-                self.library_write(&lib, r, p, i, "Library: All Four Rows");
+                // 303-2's line moved into the key 303-1 plays (this fork's)
+                let to = if r == 1 {
+                    heard.map(|k| k.moved(-tunes[1]))
+                } else {
+                    None
+                };
+                self.library_write_in(&lib, r, p, i, to, "Library: All Four Rows");
             }
         }
         let bpm = self.panel.transport.tempo as f64 / 1000.0;
