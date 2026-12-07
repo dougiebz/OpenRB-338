@@ -440,8 +440,10 @@ pub(crate) struct Plugin {
     asked: Option<Vec2>,
     /// Whether the first frame's look at the window's shape was taken ([`App::plugin_refit`]).
     fitted: bool,
-    /// This fork's: the exact fit last asked for after a host resize ([`App::plugin_snap`]).
-    snap_asked: Option<Vec2>,
+    /// This fork's: the exact fit last asked for after a host resize ([`App::plugin_snap`]) and
+    /// the window's size then: asked again only when the window has changed since, so a second
+    /// resize to the same scale snaps too, and a host that keeps its size is not asked again.
+    snap_asked: Option<(Vec2, Vec2)>,
 }
 
 impl App {
@@ -630,7 +632,8 @@ impl App {
     /// This fork's: no letterbox in a plugin's window. When the host's own resize (its window
     /// corner, not the panel's grip) has settled on a size that is not the panel's exact fit,
     /// the host is asked once for the fit at the scale the panel took (the side that is too
-    /// large shrinks). The 16-point desk at the sides ([`MARGIN_X`]) stays: it keeps the panel's
+    /// large shrinks), and again after every later resize that ends off the fit. The 16-point
+    /// desk at the sides ([`MARGIN_X`]) stays: it keeps the panel's
     /// grip clear of the host's.
     pub(crate) fn plugin_snap(&mut self, ui: &Ui) {
         let to = self.skin().layout().size;
@@ -647,10 +650,16 @@ impl App {
         let k = (area.width() / to.x).min(area.height() / to.y).max(0.01);
         let want = fit_at(to, k);
         let have = win.size();
-        if (want - have).abs().max_elem() < 2.0 || p.snap_asked == Some(want) {
+        if (want - have).abs().max_elem() < 2.0 {
             return;
         }
-        p.snap_asked = Some(want);
+        if let Some((w, h)) = p.snap_asked
+            && w == want
+            && (h - have).abs().max_elem() < 1.0
+        {
+            return;
+        }
+        p.snap_asked = Some((want, have));
         if p.embed.request_size(want).is_none() {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
