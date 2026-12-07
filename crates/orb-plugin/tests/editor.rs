@@ -19,8 +19,8 @@ use orb_plugin::clip;
 use orb_plugin::core::{Core, HostEvent, HostTransport};
 use orb_plugin::drag::Pending;
 use orb_plugin::editor::{
-    self, DEFAULT_SIZE, HostRoute, OrbEditor, adjust_logical, editor_app, editor_app_routed,
-    editor_app_screen, editor_app_with,
+    self, DEFAULT_SIZE, FIRST_SIZE, HostRoute, OrbEditor, SIZE_SETTLE, SizeWatch, adjust_logical,
+    editor_app, editor_app_routed, editor_app_screen, editor_app_with,
 };
 use orb_plugin::instance::{self, Kit, Mode, OrbParams};
 use orb_ui::app::App;
@@ -1476,11 +1476,44 @@ fn the_panel_is_letterboxed_in_a_window_of_any_shape() {
     }
 }
 
+/// This fork's: an open editor keeps the size its window has held for `SIZE_SETTLE` seconds,
+/// once per size, whatever told it (the host's report or not); passing sizes are not kept.
+#[test]
+fn the_window_size_is_kept_once_it_has_settled() {
+    let mut w = SizeWatch::default();
+    assert_eq!(w.frame((1000, 800), 0.0), None);
+    assert_eq!(w.frame((1000, 800), SIZE_SETTLE / 2.0), None, "not settled");
+    assert_eq!(w.frame((1000, 800), SIZE_SETTLE), Some((1000, 800)));
+    assert_eq!(
+        w.frame((1000, 800), 2.0 * SIZE_SETTLE),
+        None,
+        "once per size"
+    );
+    // a drag passes through sizes; only where it stops is kept
+    assert_eq!(w.frame((1010, 805), 3.0), None);
+    assert_eq!(w.frame((1020, 810), 3.1), None);
+    assert_eq!(w.frame((1020, 810), 3.1 + SIZE_SETTLE), Some((1020, 810)));
+    // a window being made (below the minimum) is not kept
+    assert_eq!(w.frame((1, 1), 5.0), None);
+    assert_eq!(w.frame((1, 1), 9.0), None);
+    // back to a kept size: given again (the state may have moved since)
+    assert_eq!(w.frame((1000, 800), 10.0), None);
+    assert_eq!(w.frame((1000, 800), 10.0 + SIZE_SETTLE), Some((1000, 800)));
+}
+
 #[test]
 fn the_size_is_kept_in_the_state_and_the_host_gets_sizes_of_the_rule() {
     let p = Arc::new(OrbParams::new());
     let e = OrbEditor::new(p.clone());
-    assert_eq!(e.logical_size(), DEFAULT_SIZE);
+    // this fork's: a new instance opens at 1.5 times the panel (the user's decision of
+    // 2026-12-07); the tests' default stays 1:1
+    assert_eq!(e.logical_size(), FIRST_SIZE);
+    assert_eq!(FIRST_SIZE, (936 + 32, 765 + MENU_H as u32));
+    assert_eq!(
+        window_height(FIRST_SIZE.0 as f32),
+        FIRST_SIZE.1 as f32,
+        "the first size is the panel's exact fit at 1.5"
+    );
     assert_eq!(DEFAULT_SIZE, (624 + 32, 510 + MENU_H as u32));
     assert_eq!(
         window_height(DEFAULT_SIZE.0 as f32),
