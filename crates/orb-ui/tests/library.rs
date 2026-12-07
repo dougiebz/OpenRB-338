@@ -354,6 +354,11 @@ fn library_picks_for_303_2_land_in_303_1s_key_and_vary() {
             );
         }
         seen.insert(h.app.lib.pos[1]);
+        // never the very pattern 303-1 plays
+        let link = h.app.link.as_ref().unwrap();
+        let a = link.pattern(0, h.app.panel.rows[0].pattern).to_vec();
+        let b = link.pattern(1, h.app.panel.rows[1].pattern).to_vec();
+        assert_ne!(a[1..], b[1..], "303-2 took 303-1's exact pattern");
     }
     let n = lib.candidates(0, None, 0.0, None).len();
     assert!(
