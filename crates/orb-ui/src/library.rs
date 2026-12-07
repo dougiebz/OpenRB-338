@@ -284,6 +284,25 @@ impl Library {
     }
 }
 
+/// Library pattern `i` for row `r` as it is written: a 303 line moved into the written key `to`
+/// ([`crate::musickey::shift_to`], through the 303 editor's transpose); the semitones it moved.
+fn library_bytes(
+    lib: &Library,
+    r: usize,
+    i: usize,
+    to: Option<crate::musickey::Key>,
+) -> (Vec<u8>, i32) {
+    let mut bytes = lib.patterns[device_of_row(r)].get(i).to_vec();
+    let shift = match (r < 2, to, lib.pattern_key(i)) {
+        (true, Some(to), Some(from)) => crate::musickey::shift_to(from, to),
+        _ => 0,
+    };
+    for _ in 0..shift.unsigned_abs() {
+        bytes = crate::pattern_editor::transposed(&bytes, shift > 0);
+    }
+    (bytes, shift)
+}
+
 /// `n` with thousands separators.
 pub fn group(n: usize) -> String {
     let s = n.to_string();
@@ -1041,15 +1060,7 @@ impl App {
         to: Option<crate::musickey::Key>,
         what: &'static str,
     ) -> i32 {
-        let d = device_of_row(r);
-        let mut bytes = lib.patterns[d].get(i).to_vec();
-        let shift = match (r < 2, to, lib.pattern_key(i)) {
-            (true, Some(to), Some(from)) => crate::musickey::shift_to(from, to),
-            _ => 0,
-        };
-        for _ in 0..shift.unsigned_abs() {
-            bytes = crate::pattern_editor::transposed(&bytes, shift > 0);
-        }
+        let (bytes, shift) = library_bytes(lib, r, i, to);
         self.lib.pos[r] = Some(i);
         let recent = &mut self.lib.recent[r];
         recent.push(i);
@@ -1058,6 +1069,44 @@ impl App {
         }
         self.gen_write(r, p, bytes, what);
         shift
+    }
+
+    /// [`Library::pick_near`] for row `r`, a 303 line never the very pattern the other 303 plays
+    /// (Doug 2026-12-07: either 303's lines, "as long as its not the same exact pattern in the
+    /// other 303"): the other 303's current library pick is avoided, and a pick that, moved into
+    /// `to`, equals the other 303's pattern is drawn again (up to 8 times).
+    fn pick_for_row(
+        &mut self,
+        lib: &Library,
+        r: usize,
+        tempo: Option<u32>,
+        to: Option<crate::musickey::Key>,
+    ) -> Option<usize> {
+        let d = device_of_row(r);
+        let mut avoid = self.lib.recent[r].clone();
+        let other = (r < 2).then(|| 1 - r);
+        if let Some(o) = other
+            && let Some(i) = self.lib.pos[o]
+        {
+            avoid.push(i);
+        }
+        let theirs = other.and_then(|o| {
+            let link = self.link.as_ref()?;
+            Some(link.pattern(o, self.panel.rows[o].pattern).to_vec())
+        });
+        let mut last = None;
+        for _ in 0..8 {
+            let i = lib.pick_near(d, tempo, &avoid, &mut self.rng)?;
+            last = Some(i);
+            let same = theirs
+                .as_ref()
+                .is_some_and(|t| library_bytes(lib, r, i, to).0[1..] == t[1..]);
+            if !same {
+                return Some(i);
+            }
+            avoid.push(i);
+        }
+        last
     }
 
     /// A pattern for row `r` from songs near the current tempo; a 303's in the key the other 303
@@ -1073,8 +1122,7 @@ impl App {
         let want = if r < 2 { self.heard_key(1 - r) } else { None };
         let written = want.map(|k| k.moved(-crate::musickey::tune_semis(self.tune_of(r))));
         let name = crate::menu::ROW_NAMES[r.min(3)];
-        let avoid = self.lib.recent[r].clone();
-        let Some(i) = lib.pick_near(d, tempo, &avoid, &mut self.rng) else {
+        let Some(i) = self.pick_for_row(&lib, r, tempo, written) else {
             self.status = Some(format!("{name}: no library pattern"));
             return false;
         };
@@ -1117,22 +1165,20 @@ impl App {
         // 303-1 first, in any key; its key as heard is the song's
         let mut heard = None;
         let mut picks: [Option<usize>; 4] = [None; 4];
-        for (r, pick) in picks.iter_mut().enumerate() {
-            let avoid = self.lib.recent[r].clone();
-            *pick = lib.pick_near(device_of_row(r), tempo, &avoid, &mut self.rng);
-        }
-        if let Some(i) = picks[0] {
-            heard = lib.pattern_key(i).map(|k| k.moved(tunes[0]));
-        }
-        for (r, pick) in picks.iter().enumerate() {
-            if let Some(i) = *pick {
-                let p = self.panel.rows[r].pattern;
+        // 303-1 first (written, so 303-2's pick can be kept off its exact pattern), then the rest
+        for r in 0..4 {
+            let to = if r == 1 {
                 // 303-2's line moved into the key 303-1 plays (this fork's)
-                let to = if r == 1 {
-                    heard.map(|k| k.moved(-tunes[1]))
-                } else {
-                    None
-                };
+                heard.map(|k: crate::musickey::Key| k.moved(-tunes[1]))
+            } else {
+                None
+            };
+            picks[r] = self.pick_for_row(&lib, r, tempo, to);
+            if let Some(i) = picks[r] {
+                if r == 0 {
+                    heard = lib.pattern_key(i).map(|k| k.moved(tunes[0]));
+                }
+                let p = self.panel.rows[r].pattern;
                 self.library_write_in(&lib, r, p, i, to, "Library: All Four Rows");
             }
         }
