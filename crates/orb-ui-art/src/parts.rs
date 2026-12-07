@@ -992,10 +992,11 @@ pub const PLUGIN_MODE_LABELS: [(f32, &str); 3] = [
 ];
 
 /// The plugin's transport (task-201): the standalone's without what plays only in song mode or
-/// the plugin leaves to the host (the Pattern/Song switch, Rewind, Fast forward, Record, the
-/// bar arrows, the loop) and without the tempo's arrows (the tempo is the host's); a well for
-/// Play and Stop, and the host position as a Bar display. The lit Sync and MIDI
-/// LED is `led_transport_on`.
+/// the plugin leaves to the host (Rewind, Fast forward, Record, the bar arrows, the loop) and
+/// without the tempo's arrows (the tempo is the host's); a well for Play and Stop, and the host
+/// position as a Bar display. The lit Sync and MIDI LED is `led_transport_on`. This fork keeps
+/// the Pattern/Song switch's labels: orb-ui draws the switch itself (`switch_mode_*`) for the
+/// plugin's Song Mode.
 fn transport_plugin_bg(out: &mut Vec<Part>) {
     out.push(Part::new("bg_transport_plugin", 592.0, 50.0, |s| {
         gray_plate(s, 592.0, 50.0, 16.0, 0.0);
@@ -1010,6 +1011,9 @@ fn transport_plugin_bg(out: &mut Vec<Part>) {
         let title = l.start().w(700).ls(0.0);
         stext(s, 44.0, 24.2, "Tempo", 8.6, title);
         display_frame(s, 44.0, 27.0, 27.0, 16.0);
+        // this fork's: the labels of the Pattern/Song switch, as the standalone's
+        stext(s, 158.0, 13.4, "Pattern", 9.2, l.end().ls(0.0));
+        stext(s, 192.0, 13.4, "Song mode", 9.2, l.start().ls(0.0));
         // the well of Play and Stop, as the five keys' well
         rect(
             s,
