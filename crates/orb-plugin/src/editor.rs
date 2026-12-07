@@ -57,6 +57,55 @@ pub const DEFAULT_SIZE: (u32, u32) = (
     PANEL_H as u32 + MENU_H as u32 + 2 * MARGIN_Y as u32,
 );
 
+/// This fork's: the size a new instance's editor opens at, before the state has one: the
+/// panel's exact fit at 1.5 times its native size, under the menu bar (968 x 787; the user's
+/// decision of 2026-12-07). [`DEFAULT_SIZE`] stays the 1:1 fit, which the tests open at.
+pub const FIRST_SIZE: (u32, u32) = (
+    (PANEL_W * 1.5) as u32 + 2 * MARGIN_X as u32,
+    (PANEL_H * 1.5) as u32 + MENU_H as u32 + 2 * MARGIN_Y as u32,
+);
+
+/// How long (seconds) the window must keep a size before an open editor writes it into the
+/// state ([`SizeWatch`]).
+pub const SIZE_SETTLE: f64 = 0.5;
+
+/// This fork's: the open editor's watch on its own window size. The state's size is written
+/// by [`Editor`]'s `resized` callback when the window system reports a resize; a host that
+/// resizes the view without that report (seen as a size not kept on reopening, 2026-12-07)
+/// would leave the old size in the state. The watch writes the size the window has really
+/// had for [`SIZE_SETTLE`] seconds, once per size, so the next open is that size whichever
+/// way the window got it.
+#[derive(Debug, Default)]
+pub struct SizeWatch {
+    /// The size last seen, since when, and whether it was given out.
+    seen: Option<((u32, u32), f64, bool)>,
+}
+
+impl SizeWatch {
+    /// The window is `size` logical points at `now` (seconds): the size to keep, once, after
+    /// it has held [`SIZE_SETTLE`] seconds. Sizes below the host minimum are passing states
+    /// (a window being made) and are not kept.
+    pub fn frame(&mut self, size: (u32, u32), now: f64) -> Option<(u32, u32)> {
+        if (size.0 as f32) < MIN_WINDOW_W || (size.1 as f32) < MIN_WINDOW_H {
+            self.seen = None;
+            return None;
+        }
+        match &mut self.seen {
+            Some((s, since, given)) if *s == size => {
+                if !*given && now - *since >= SIZE_SETTLE {
+                    *given = true;
+                    return Some(size);
+                }
+                None
+            }
+            _ => {
+                self.seen = Some((size, now, false));
+                None
+            }
+        }
+    }
+}
+
 /// The engine frames after which the panel takes the engine's values again after it set a
 /// parameter: the host passes the change to `process` in its next buffer, so this is longer
 /// than any buffer a host uses (8192 frames, 186 ms).
@@ -281,9 +330,9 @@ impl OrbEditor {
         }
     }
 
-    /// The size the state keeps, or [`DEFAULT_SIZE`] (logical points).
+    /// The size the state keeps, or [`FIRST_SIZE`] (logical points).
     pub fn logical_size(&self) -> (u32, u32) {
-        self.params.editor_size().unwrap_or(DEFAULT_SIZE)
+        self.params.editor_size().unwrap_or(FIRST_SIZE)
     }
 }
 
@@ -377,6 +426,7 @@ impl OrbEditor {
             clock: None,
             app: None,
             probe: None,
+            size_watch: SizeWatch::default(),
         };
         let editor = create_egui_editor(state, notifier, settings, app)
             .ok_or("the egui editor could not be made")?;
@@ -412,6 +462,8 @@ struct EditorApp {
     app: Option<App>,
     /// The window's diagnostics while the plugin log is on (task-260).
     probe: Option<plugin_log::Probe>,
+    /// This fork's: the window size the state keeps follows the window ([`SizeWatch`]).
+    size_watch: SizeWatch,
 }
 
 impl NiceEguiApp for EditorApp {
@@ -482,6 +534,17 @@ impl NiceEguiApp for EditorApp {
             // goes with it (task-379)
             self.app = None;
             let _ = guard("restore", || self.params.restore_unsaved());
+        }
+        // the window's size into the state once it has settled (this fork's, `SizeWatch`)
+        let s = ui.ctx().content_rect().size();
+        let now = ui.input(|i| i.time);
+        if let Some(size) = self
+            .size_watch
+            .frame((s.x.round() as u32, s.y.round() as u32), now)
+            && self.params.editor_size() != Some(size)
+        {
+            size_log(format_args!("kept {}x{} (frame)", size.0, size.1));
+            self.params.set_editor_size(size);
         }
         // a pattern drag-out asked for in the frame: the native drag, after the frame
         if let Some(path) = self.drag.take() {
